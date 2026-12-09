@@ -1,52 +1,186 @@
 # SPLICE
 
-Local-first, multi-track terminal video editor in TypeScript, using `tui` and
-FFmpeg. Projects are readable versioned JSON with integer millisecond times.
+A local-first, four-track terminal video editor with undoable edits, FFmpeg
+rendering, headless commands, and live MCP access for coding agents. The only
+npm dependency is `tui@0.4.1`.
 
-## Current checkpoint
+## Run and build
 
-Milestone 1 is complete: schema validation, immutable timeline commands, SRT parsing,
-200-entry undo/redo, and a minimal CLI. The media pipeline, studio UI, playback,
-and MCP integration are subsequent milestones and are not available yet.
-
-Verification: 19 passing core tests, 100% line coverage, no native coverage
-blockers, and a built Windows executable smoke-tested for help, project
-creation, and project validation.
+Requires Node 24+ for development and FFmpeg/ffprobe on `PATH`. ffplay is
+optional for preview audio. A compiled executable needs FFmpeg, but does not
+need Node or `node_modules`.
 
 ```sh
 npm ci
-npm test
-node src/index.ts --help
-node src/index.ts --new project.splice.json
-node src/index.ts --check project.splice.json
+node --test
+npm run build
 ```
 
-Creating a project uses exclusive creation and refuses to overwrite a file.
-
-## Core architecture
-
-`src/schema.ts` defines assets, four tracks (`V2`, `V1`, `A1`, `T1`), clips,
-captions, project validation, default factories, and SRT parsing.
-
-`src/state.ts` exposes `createHistory(project)` and `dispatch(history, command)`.
-Every edit produces a new project snapshot. Locked tracks are unchanged,
-invalid edits fail atomically, moves clamp to free space, and undo/redo keeps
-200 snapshots. Silence spans use source milliseconds; cut placement respects
-clip speed. Overlapping silence spans are merged before ripple removal.
-
-`test/state.test.ts` exercises edits, validation, locking, overlap behavior,
-source/time conversion, SRT import, and undo/redo branching.
-
-## Native build
-
-Use Node 24+ and install `scriptc@0.5.2` as an external compiler tool. The
-project's only npm dependency is `tui@0.4.1`. Windows linking additionally needs
-Zig on `PATH` (this workspace uses Zig 0.16.0).
+Install `scriptc@0.5.2` separately and a linker (Zig 0.16.0 on this Windows
+workspace). The build wrapper finds the local compiler/Zig installed during
+setup, or uses `scriptc` on `PATH`; `SPLICE_SCRIPTC` can specify a compiler
+executable. It runs native coverage with `--fail-on blockers`, then
+`scriptc build --strip`. Output: `dist/splice.exe` on Windows, `dist/splice`
+elsewhere. Native coverage reports checked conversions at JSON boundaries;
+the build is not a strict zero-diagnostic build.
 
 ```sh
-scriptc coverage src/index.ts --fail-on blockers
-scriptc build src/index.ts -o dist/splice --strip
+./dist/splice.exe --help
+./dist/splice.exe --new project.splice.json
+./dist/splice.exe project.splice.json --agent
+./dist/splice.exe raw.mp4
 ```
 
-On Windows use `dist/splice.exe`. See [toolchain notes](docs/toolchain.md) for
-the inspected `tui` signatures and local tool versions.
+Windows PowerShell also accepts `.\dist\splice.exe`. Source execution uses
+`node src/index.ts` in place of the executable.
+
+## Headless editing
+
+Commands save edits to the project immediately. `--json` produces structured
+results and errors; failures exit nonzero. Edits default to `origin: agent`;
+use `--origin human` for manual CLI edits. Undo/redo and pending review batches
+survive separate invocations through a fingerprinted local history journal.
+
+```sh
+splice import project.splice.json raw.mp4 --json
+splice import project.splice.json captions.srt --track T1 --json
+splice inspect project.splice.json --json
+splice split project.splice.json --at 2000 --track V1 --json
+splice ripple-delete project.splice.json --clip clip_1 --json
+splice jumpcut project.splice.json --noise-db -32 --min-ms 350 --dry-run --json
+splice caption add project.splice.json --start 100 --end 1500 --text "Hello" --json
+splice undo project.splice.json --json
+splice redo project.splice.json --json
+splice export project.splice.json -o out.mp4 --aspect 9:16 --json
+splice frame project.splice.json --at 500 -o frame.png
+splice contact-sheet project.splice.json --from 0 --to 3000 --cols 4 --count 8 -o sheet.png
+```
+
+Additional commands: `add-clip --asset ID --track V2 --at MS [--in MS --out MS]`,
+`delete --clip ID`, `move --clip ID --at MS [--track V1]`,
+`trim --clip ID [--in SOURCE_MS --out SOURCE_MS]`, and
+`effects --clip ID --props '{"speed":2,"volume":0.8}'`.
+Caption `update` and `delete` use `--id`; updates take the full caption fields.
+`splice project.splice.json --export out.mp4` is an export shorthand.
+Existing export files require `--overwrite`; vision images refuse overwrite.
+
+Frame and contact-sheet images use the timeline render graph, including gaps,
+speed, zoom, B-roll, active captions, and a burned timestamp per sample.
+
+## Studio controls
+
+| Key | Action |
+| --- | --- |
+| Space | Play/pause |
+| h/l, Left/Right | One frame backward/forward; Shift steps one second |
+| j/k, Down/Up | Cycle clips |
+| s | Split selected clip at playhead |
+| x / d | Ripple delete / lift |
+| [ / ] | Trim in/out to playhead |
+| + / - / 0 | Zoom timeline / fit |
+| a / c / i / e | Jump-cut / caption / import / export dialog |
+| u, Ctrl+Z / Ctrl+R, Ctrl+Y | Undo / redo |
+| Ctrl+S | Save project |
+| y / U | Accept / reject the pending agent batch |
+| m / L | Mute / lock active lane |
+| / / Tab / ? / q | Media filter / focus / help / quit |
+
+Click timeline clips to select, click/drag the ruler to seek, turn the wheel to
+zoom, and Shift+wheel to pan. Scroll the inspector to reach trim, zoom, overlay,
+and fade controls. Dialogs trap focus; Escape returns to editing. Unsaved quit
+requires confirmation.
+
+The preview uses small RGBA frames with safe-zone guides and live captions.
+Playback is driven by a monotonic clock, with persistent source frame streams
+and optional ffplay audio. Use frame/contact-sheet output for full-render visual
+review. Agent changes carry amber `[AI]` badges. Batch rejection preserves
+independent intervening human commands; conflicting dependent edits fail
+atomically and remain available for manual review.
+
+## MCP
+
+Keep `splice project.splice.json --agent` running in a terminal. Configure the
+client to launch `splice mcp`; the bridge connects to the newest live session.
+Replace example paths with the absolute path to your binary.
+
+Claude Code `.mcp.json` ([configuration reference](https://code.claude.com/docs/en/mcp)):
+
+```json
+{"mcpServers":{"splice":{"type":"stdio","command":"C:/path/to/splice.exe","args":["mcp"]}}}
+```
+
+Codex `~/.codex/config.toml` ([configuration reference](https://developers.openai.com/codex/mcp/)):
+
+```toml
+[mcp_servers.splice]
+command = "C:/path/to/splice.exe"
+args = ["mcp"]
+```
+
+OpenCode V2 `opencode.json` ([configuration reference](https://opencode.ai/docs/mcp-servers/)):
+
+```json
+{"mcp":{"servers":{"splice":{"type":"local","command":["C:/path/to/splice.exe","mcp"]}}}}
+```
+
+Tools are `snapshot` and `act`. The `session` component exposes a full timeline
+as JSON in `state.timeline`, `state.lastAgentBatch`, and async `state.jobs`.
+Pass one JSON object encoded as a string in an action's `args` array:
+
+```json
+{"steps":[{"ref":"session","action":"split_at","args":["{\"timeMs\":2000}"]}]}
+```
+
+Actions: `seek`, `add_clip`, `split_at`, `ripple_delete`, `trim_clip`,
+`set_clip_effects`, `detect_silences`, `apply_jump_cuts`, `upsert_caption`,
+`undo`, `redo`, `save_project`, `export_video`, `grab_frame`, and
+`render_contact_sheet`. Async actions report queued work; poll snapshot jobs for
+completion, errors, and output paths. Vision actions take `outputPath` plus
+`timeMs`, or `fromMs`, `toMs`, `cols`, and `count`.
+
+Export and overwrite-save requests return blocked and open an inline approval
+prompt. Human `y` executes the queued request once; `n` or Escape denies it.
+Do not resubmit an approved export: poll its job. Agents cannot send approval
+keys or review their own batches. Other UI components are outside the agent
+write policy; use the named session actions.
+
+Windows uses authenticated loopback TCP; Unix uses `tui/agent`'s transport.
+See [compatibility notes](docs/compatibility.md) for the reproducible type-only
+compiler patch and the Windows runtime limitation it works around.
+
+## Architecture and storage
+
+| Module | Responsibility |
+| --- | --- |
+| `src/schema.ts`, `src/state.ts` | Validation, integer-ms edits, 200-step history, agent diffs |
+| `src/session.ts` | Shared project/session state, persistence, relative media paths |
+| `src/media/engine.ts` | Replaceable `RenderEngine` boundary and FFmpeg implementation |
+| `src/media/*` | Probing, proxies, RGBA LRU/streams, waveforms, silence detection, render graph/ASS |
+| `src/ui/*` | Immediate-mode studio components and modal focus routing |
+| `src/agent.ts`, `src/agent-transport.ts` | Named actions, allow policy, live transport |
+| `src/index.ts` | Headless commands and studio entrypoint |
+
+Proxy caches, history journals, and temporary render artifacts default to
+`os.tmpdir()/splice-cache/<projectHash>`, outside OneDrive. `--cache-dir` is an
+explicit override. Removing a cache does not remove the project, but does
+discard its undo journal. Relative media paths resolve from the project file.
+Exports use temporary artifacts, encoder probing, software fallback, and
+progress/ETA reporting. No UI, CLI, or MCP code launches FFmpeg/ffprobe.
+
+## Verification
+
+Tests generate their own four-second media and silence gap; no media blobs are
+checked into git. They cover reducer behavior, real FFmpeg output and captions,
+Windows ASS paths, CLI persistence, playback, headless UI, agent approvals, and
+the real MCP stdio bridge.
+
+```powershell
+$env:SPLICE_BIN = (Resolve-Path dist/splice.exe).Path
+node --test test/cli.test.ts test/transport.test.ts
+node tools/native-smoke.ts
+```
+
+The standalone smoke copies the executable to a temporary directory without
+`node_modules`, then exercises edits, frames, contact sheets, export, and
+undo/redo. [Toolchain notes](docs/toolchain.md) record inspected API signatures
+and milestone verification.

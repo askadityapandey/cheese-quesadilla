@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, resolve, dirname } from 'node:path';
+import { statSync } from 'node:fs';
 import { probe } from './ffprobe.ts';
 import type { MediaInfo } from './ffprobe.ts';
 import { buildProxy, FrameCache, streamFrames } from './proxy.ts';
@@ -26,15 +27,17 @@ export function projectCacheDir(projectPath: string, override?: string): string 
   return join(tmpdir(), 'splice-cache', hash);
 }
 export class FfmpegRenderEngine implements RenderEngine {
-  cacheDir: string; frames = new FrameCache();
-  constructor(projectPath: string, cacheDir?: string) { this.cacheDir = projectCacheDir(projectPath, cacheDir); }
-  probe(path: string): Promise<MediaInfo> { return probe(path); }
-  buildProxy(path: string, durationMs: number, progress?: (ratio: number) => void): Promise<string> { const hash = createHash('sha256').update(path + ':' + durationMs).digest('hex').slice(0, 24); return buildProxy(path, join(this.cacheDir, `${hash}.proxy.mp4`), durationMs, progress); }
-  extractFrameRgba(path: string, timeMs: number, width: number, height: number): Promise<Uint8Array> { return this.frames.extract(path, timeMs, width, height); }
-  streamFrames(path: string, sourceMs: number, sourceEndMs: number, speed: number, width: number, height: number, onFrame: (pixels: Uint8Array) => void): () => void { return streamFrames(path, sourceMs, sourceEndMs, speed, width, height, onFrame); }
-  extractWaveform(path: string, buckets?: number): Promise<number[]> { return extractWaveform(path, buckets); }
-  detectSilences(path: string, durationMs: number, noiseDb?: number, minDurationMs?: number): Promise<Span[]> { return detectSilences(path, durationMs, noiseDb, minDurationMs); }
-  exportTimeline(project: Project, output: string, options?: ExportOptions): Promise<string> { return exportTimeline(project, output, this.cacheDir, options); }
-  grabFrame(project: Project, output: string, timeMs: number): Promise<string> { return renderVision(project, output, this.cacheDir, timeMs, timeMs); }
-  extractContactSheet(project: Project, output: string, fromMs: number, toMs: number, cols = 4, count = 8): Promise<string> { return renderVision(project, output, this.cacheDir, fromMs, toMs, cols, count); }
+  cacheDir: string; frames = new FrameCache(); projectPath: string; cacheOverride?: string;
+  constructor(projectPath: string, cacheDir?: string) { this.projectPath = resolve(projectPath); this.cacheOverride = cacheDir; this.cacheDir = projectCacheDir(projectPath, cacheDir); }
+  mediaPath(path: string): string { return resolve(dirname(this.projectPath), path); }
+  materialize(project: Project): Project { return { ...project, assets: project.assets.map(a => ({ ...a, path: this.mediaPath(a.path) })) }; }
+  probe(path: string): Promise<MediaInfo> { return probe(this.mediaPath(path)); }
+  buildProxy(path: string, durationMs: number, progress?: (ratio: number) => void): Promise<string> { const full = this.mediaPath(path), stat = statSync(full), hash = createHash('sha256').update(full + ':' + durationMs + ':' + stat.size + ':' + stat.mtimeMs).digest('hex').slice(0, 24); return buildProxy(full, join(this.cacheDir, `${hash}.proxy.mp4`), durationMs, progress); }
+  extractFrameRgba(path: string, timeMs: number, width: number, height: number): Promise<Uint8Array> { return this.frames.extract(this.mediaPath(path), timeMs, width, height); }
+  streamFrames(path: string, sourceMs: number, sourceEndMs: number, speed: number, width: number, height: number, onFrame: (pixels: Uint8Array) => void): () => void { return streamFrames(this.mediaPath(path), sourceMs, sourceEndMs, speed, width, height, onFrame); }
+  extractWaveform(path: string, buckets?: number): Promise<number[]> { return extractWaveform(this.mediaPath(path), buckets); }
+  detectSilences(path: string, durationMs: number, noiseDb?: number, minDurationMs?: number): Promise<Span[]> { return detectSilences(this.mediaPath(path), durationMs, noiseDb, minDurationMs); }
+  exportTimeline(project: Project, output: string, options?: ExportOptions): Promise<string> { return exportTimeline(this.materialize(project), output, this.cacheDir, options); }
+  grabFrame(project: Project, output: string, timeMs: number): Promise<string> { return renderVision(this.materialize(project), output, this.cacheDir, timeMs, timeMs); }
+  extractContactSheet(project: Project, output: string, fromMs: number, toMs: number, cols = 4, count = 8): Promise<string> { return renderVision(this.materialize(project), output, this.cacheDir, fromMs, toMs, cols, count); }
 }

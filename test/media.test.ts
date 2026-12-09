@@ -36,3 +36,13 @@ test('render graph covers gaps, overlay, speed, fades, audio normalization, and 
     const info = await engine.probe(join(f.dir, 'effects.mp4')); assert.equal(info.width, 180); assert.equal(info.height, 320);
   } finally { f.cleanup(); }
 });
+test('render artifacts support apostrophes, brackets and spaces in cache paths', async () => {
+  const f = await fixture(), engine = new FfmpegRenderEngine(join(f.dir, 'p.json'), join(f.dir, "cache [work], user's"));
+  try { await engine.exportTimeline(f.project, join(f.dir, 'quoted.mp4'), { preset: 'software' }); } finally { f.cleanup(); }
+});
+test('persistent RGBA stream produces complete frames and can be stopped', { timeout: 10000 }, async () => {
+  const f = await fixture(), engine = new FfmpegRenderEngine(f.path); let stop = () => {};
+  try {
+    await new Promise<void>((done, fail) => { const timer = setTimeout(() => fail(new Error('No RGBA stream frames')), 7000); let count = 0; stop = engine.streamFrames(f.path, 0, 3000, 1, 80, 45, pixels => { assert.equal(pixels.length, 80 * 45 * 4); if (++count === 3) { clearTimeout(timer); done(); } }); });
+  } finally { stop(); await new Promise(done => setTimeout(done, 100)); f.cleanup(); }
+});

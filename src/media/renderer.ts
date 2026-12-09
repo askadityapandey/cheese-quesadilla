@@ -8,7 +8,7 @@ export interface ExportOptions { aspect?: '16:9' | '9:16'; preset?: 'auto' | 'so
 export interface RenderPlan { args: string[]; durationMs: number; width: number; height: number; ass: string }
 const sec = (ms: number): string => (ms / 1000).toFixed(6);
 function assTime(ms: number): string { const cs = Math.floor(ms / 10); return `${Math.floor(cs / 360000)}:${String(Math.floor(cs / 6000) % 60).padStart(2, '0')}:${String(Math.floor(cs / 100) % 60).padStart(2, '0')}.${String(cs % 100).padStart(2, '0')}`; }
-export function escapeFilterPath(path: string): string { return path.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "'\\''").replace(/,/g, '\\,').replace(/\[/g, '\\[').replace(/\]/g, '\\]'); }
+export function escapeFilterPath(path: string): string { return path.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, () => "'" + '\\'.repeat(3) + "''").replace(/,/g, '\\,').replace(/\[/g, '\\[').replace(/\]/g, '\\]'); }
 function assText(text: string): string { return text.replace(/\\/g, '\\h').replace(/{/g, '｛').replace(/}/g, '｝').replace(/\r?\n/g, '\\N'); }
 export function compileAss(p: Project, width: number, height: number, timestampMs?: number): string {
   const font = Math.max(16, Math.round(height * .045));
@@ -37,7 +37,8 @@ export function compileTimeline(p: Project, assPath: string, options: ExportOpti
       if (c.zoom.scale !== 1 || c.zoom.targetScale !== 1) filters += `,zoompan=z='${c.zoom.scale}+(${c.zoom.targetScale}-${c.zoom.scale})*min(on/${Math.max(1, Math.round(length * fps / 1000) - 1)},1)':x='(iw-iw/zoom)*${c.zoom.x}':y='(ih-ih/zoom)*${c.zoom.y}':d=1:s=${w}x${h}:fps=${fps}`;
       filters += ',format=rgba';
       if (c.transitionIn.type === 'fade' && c.transitionIn.durationMs > 0) filters += `,fade=t=in:st=0:d=${sec(c.transitionIn.durationMs)}:alpha=1`;
-      if (c.fadeOutMs > 0) filters += `,fade=t=out:st=${sec(Math.max(0, length - c.fadeOutMs))}:d=${sec(c.fadeOutMs)}:alpha=1`;
+      const fadeOutMs = c.fadeOutMs || 0;
+      if (fadeOutMs > 0) filters += `,fade=t=out:st=${sec(Math.max(0, length - fadeOutMs))}:d=${sec(fadeOutMs)}:alpha=1`;
       graph.push(filters + `,setpts=PTS+${sec(c.timelineStartMs)}/TB[v${i}]`);
       graph.push(`[${base}][v${i}]overlay=x=${overlay ? Math.round(width * c.overlay.x) : 0}:y=${overlay ? Math.round(height * c.overlay.y) : 0}:eof_action=pass:repeatlast=0:enable='gte(t,${sec(c.timelineStartMs)})*lt(t,${sec(endOf(c))})'[b${i}]`); base = `b${i}`;
     }

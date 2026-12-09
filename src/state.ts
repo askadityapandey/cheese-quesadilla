@@ -14,6 +14,7 @@ type BaseCommand =
   | { type: 'UPDATE_CAPTION'; id: string; props: Partial<Omit<Caption, 'id'>> }
   | { type: 'DELETE_CAPTION'; id: string }
   | { type: 'IMPORT_SRT'; text: string }
+  | { type: 'UPDATE_TRACK'; trackId: string; muted?: boolean; locked?: boolean }
   | { type: 'UNDO' }
   | { type: 'REDO' };
 export type CoreCommand = BaseCommand & { origin?: 'human' | 'agent' };
@@ -46,6 +47,9 @@ export function reduceProject(original: Project, command: Exclude<CoreCommand, {
     if (p.assets.some(a => a.id === cmd.asset.id)) throw new Error('Duplicate asset');
     p.assets.push(copy(cmd.asset));
     if (!p.clips.length) { const track = cmd.asset.kind === 'audio' ? 'A1' : 'V1'; if (unlocked(p, track)) p.clips.push(createClip(nextId(p, 'clip'), cmd.asset, track)); }
+  } else if (cmd.type === 'UPDATE_TRACK') {
+    const track = p.tracks.find(t => t.id === cmd.trackId); if (!track) throw new Error('Unknown track');
+    if (cmd.muted !== undefined) track.muted = cmd.muted; if (cmd.locked !== undefined) track.locked = cmd.locked;
   } else if (cmd.type === 'ADD_CLIP') {
     const a = p.assets.find(a => a.id === cmd.assetId); if (!a) throw new Error('Unknown asset');
     if (!unlocked(p, cmd.trackId)) return original;
@@ -64,7 +68,7 @@ export function reduceProject(original: Project, command: Exclude<CoreCommand, {
   } else if (cmd.type === 'ADD_CAPTION' || cmd.type === 'UPDATE_CAPTION' || cmd.type === 'DELETE_CAPTION' || cmd.type === 'IMPORT_SRT') {
     if (!unlocked(p, 'T1')) return original;
     if (cmd.type === 'ADD_CAPTION') p.captions.push(copy(cmd.caption));
-    if (cmd.type === 'UPDATE_CAPTION') { const c = p.captions.find(c => c.id === cmd.id); if (!c) throw new Error('Unknown caption'); Object.assign(c, cmd.props); }
+    if (cmd.type === 'UPDATE_CAPTION') { const c = p.captions.find(c => c.id === cmd.id); if (!c) throw new Error('Unknown caption'); if (Object.keys(cmd.props).some(k => !['startMs', 'endMs', 'text', 'style', 'position'].includes(k))) throw new Error('Unknown caption property'); Object.assign(c, cmd.props); }
     if (cmd.type === 'DELETE_CAPTION') p.captions = p.captions.filter(c => c.id !== cmd.id);
     if (cmd.type === 'IMPORT_SRT') for (const c of parseSrt(cmd.text)) { c.id = nextId(p, 'cap'); p.captions.push(c); }
   } else {
@@ -85,7 +89,7 @@ export function reduceProject(original: Project, command: Exclude<CoreCommand, {
     } else if (cmd.type === 'MOVE_CLIP') {
       if (cmd.trackId) { if (!unlocked(p, cmd.trackId)) return original; c.trackId = cmd.trackId; }
       c.timelineStartMs = place(p, c, cmd.timeMs, cmd.snapMs);
-    } else if (cmd.type === 'UPDATE_CLIP_PROPS') Object.assign(c, copy(cmd.props));
+    } else if (cmd.type === 'UPDATE_CLIP_PROPS') { if (Object.keys(cmd.props).some(k => !['speed', 'volume', 'normalizeLufs', 'zoom', 'overlay', 'transitionIn', 'fadeOutMs'].includes(k))) throw new Error('Unknown clip property'); Object.assign(c, copy(cmd.props)); }
     else if (cmd.type === 'APPLY_SILENCE_CUTS') {
       const spans: Span[] = [];
       for (const span of [...cmd.spans].sort((a, b) => a.startMs - b.startMs)) {

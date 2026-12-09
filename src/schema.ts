@@ -9,7 +9,7 @@ export interface Clip {
   sourceInMs: number; sourceOutMs: number; speed: number; volume: number; normalizeLufs: boolean;
   zoom: { scale: number; targetScale: number; x: number; y: number };
   transitionIn: { type: 'none' | 'fade'; durationMs: number };
-  fadeOutMs: number;
+  fadeOutMs?: number;
   overlay: { x: number; y: number; scale: number };
 }
 export interface Caption { id: string; startMs: number; endMs: number; text: string; style: 'bold-box' | 'minimal' | 'accent-highlight'; position: 'top' | 'center' | 'bottom' }

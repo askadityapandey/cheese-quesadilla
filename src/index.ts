@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { writeFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createProject } from './schema.ts';
 import { Session } from './session.ts';
@@ -16,7 +16,8 @@ Usage: splice <command> <project.splice.json> [options]
   caption add|update|delete <project> --start <ms> --end <ms> --text <text> [--id <id>],
   undo, redo, export -o <out.mp4> [--aspect 16:9|9:16] [--overwrite],
   frame --at <ms> -o <out.png>, contact-sheet --from <ms> --to <ms> --cols 4 -o <sheet.png>
-Options: --json, --cache-dir <path>. --new <path> creates a project; --check <path> validates.
+Options: --json, --origin agent|human (CLI edits default to agent), --cache-dir <path>.
+--new <path> creates a project; --check <path> validates.
 Studio: splice <project|media> [--agent]. MCP bridge: splice mcp`;
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
@@ -26,13 +27,16 @@ async function main(): Promise<void> {
   const number = (name: string, fallback = 0): number => { const n = Number(option(name, String(fallback))); if (!Number.isFinite(n)) throw new Error(`Invalid ${name}`); return n; };
   const required = (name: string): string => { const v = option(name); if (!v) throw new Error(`Required ${name}`); return v; };
   if (args[0] === '--new') { if (!args[1]) throw new Error('Missing path'); writeFileSync(args[1], JSON.stringify(createProject(), null, 2) + '\n', { flag: 'wx' }); return; }
+  if (args.includes('--export')) { const path = args[0], s = new Session(path, new FfmpegRenderEngine(path, option('--cache-dir') || undefined)); if (!existsSync(path)) throw new Error('Project does not exist'); const outputPath = await s.engine.exportTimeline(s.project, resolve(required('--export')), { overwrite: args.includes('--overwrite') }); console.log(JSON.stringify({ ok: true, outputPath })); return; }
   if (!['inspect', '--check', 'import', 'split', 'add-clip', 'ripple-delete', 'delete', 'move', 'trim', 'effects', 'jumpcut', 'caption', 'undo', 'redo', 'export', 'frame', 'contact-sheet'].includes(args[0])) {
-    const path = args[0].endsWith('.json') ? args[0] : resolve('project.splice.json'); const studioSession = new Session(path, new FfmpegRenderEngine(path, option('--cache-dir') || undefined)); if (!args[0].endsWith('.json')) await studioSession.import(args[0]); await runStudio(studioSession, args.includes('--agent') ? studio => new AgentController(studio).server() : undefined); return;
+    const path = args[0].endsWith('.json') ? args[0] : resolve('project.splice.json'); const studioSession = new Session(path, new FfmpegRenderEngine(path, option('--cache-dir') || undefined)); if (!args[0].endsWith('.json')) await studioSession.import(args[0]); await runStudio(studioSession, args.includes('--agent') ? studio => new AgentController(studio).server() : undefined); process.exit(process.exitCode || 0);
   }
   let command = args[0], projectPath = command === 'caption' ? args[2] : args[1];
   if (command === '--check') command = 'inspect';
   if (!projectPath) throw new Error('Missing project path');
+  if (command !== 'import' && !existsSync(projectPath)) throw new Error('Project does not exist');
   const session = new Session(projectPath, new FfmpegRenderEngine(projectPath, option('--cache-dir') || undefined));
+  const origin = option('--origin', 'agent'); if (origin !== 'agent' && origin !== 'human') throw new Error('Invalid origin'); session.defaultOrigin = origin;
   let mutate = false, result: object = {};
   if (command === 'inspect') result = session.snapshot();
   else if (command === 'import') { if (!args[2]) throw new Error('Missing media path'); await session.import(args[2], option('--track') || undefined); mutate = true; }
@@ -46,7 +50,7 @@ async function main(): Promise<void> {
   else if (command === 'caption') {
     const action = args[1], id = option('--id', `cap_${session.project.captions.length + 1}`);
     if (action === 'delete') session.edit({ type: 'DELETE_CAPTION', id: required('--id') });
-    else { const caption = { id, startMs: number('--start'), endMs: number('--end'), text: required('--text'), style: option('--style', 'bold-box') as 'bold-box', position: option('--position', 'bottom') as 'bottom' }; if (action === 'update') session.edit({ type: 'UPDATE_CAPTION', id: required('--id'), props: caption }); else if (action === 'add') session.edit({ type: 'ADD_CAPTION', caption }); else throw new Error('Unknown caption command'); } mutate = true;
+    else { const caption = { id, startMs: number('--start'), endMs: number('--end'), text: required('--text'), style: option('--style', 'bold-box') as 'bold-box', position: option('--position', 'bottom') as 'bottom' }; if (action === 'update') session.edit({ type: 'UPDATE_CAPTION', id: required('--id'), props: { startMs: caption.startMs, endMs: caption.endMs, text: caption.text, style: caption.style, position: caption.position } }); else if (action === 'add') session.edit({ type: 'ADD_CAPTION', caption }); else throw new Error('Unknown caption command'); } mutate = true;
   } else if (command === 'undo' || command === 'redo') { session.edit({ type: command === 'undo' ? 'UNDO' : 'REDO' }); mutate = true; }
   else if (command === 'export') { const aspect = option('--aspect'); if (aspect && aspect !== '16:9' && aspect !== '9:16') throw new Error('Invalid aspect'); result = { outputPath: await session.engine.exportTimeline(session.project, resolve(required('-o')), { aspect: aspect === '9:16' ? '9:16' : aspect === '16:9' ? '16:9' : undefined, overwrite: args.includes('--overwrite') }) }; }
   else if (command === 'frame') result = { outputPath: await session.engine.grabFrame(session.project, resolve(required('-o')), number('--at')) };

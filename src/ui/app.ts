@@ -24,7 +24,7 @@ export class Studio {
     { keys: 'a', action: 'jumpcut', description: 'Jump-cut' }, { keys: 'c', action: 'caption', description: 'Caption' }, { keys: 'i', action: 'import', description: 'Import' }, { keys: 'e', action: 'export', description: 'Export' },
     { keys: ['u', 'ctrl+z'], action: 'undo' }, { keys: ['ctrl+r', 'ctrl+y'], action: 'redo' }, { keys: 'ctrl+s', action: 'save' }, { keys: '?', action: 'help', description: 'Help' }, { keys: 'q', action: 'quit' }, { keys: '/', action: 'filter' }, { keys: 'y', action: 'accept' }, { keys: 'shift+u', action: 'reject' }, { keys: 'm', action: 'mute' }, { keys: 'shift+l', action: 'lock' },
   ]);
-  constructor(session: Session) { this.session = session; session.onChange = () => this.redraw(); this.playback = new Playback(session, pixels => { if (this.image) updateImage(this.image, pixels); else this.image = createImage(pixels, 160, 90); this.redraw(); }, () => this.redraw()); }
+  constructor(session: Session) { this.session = session; session.onChange = () => this.redraw(); this.playback = new Playback(session, (pixels, width, height) => { if (this.image) updateImage(this.image, pixels, width, height); else this.image = createImage(pixels, width, height); this.redraw(); }, () => this.redraw()); }
   safe(fn: () => void): void { try { fn(); this.playback.requestFrame(); } catch (error) { this.session.status = String(error); } this.redraw(); }
   job(fn: () => Promise<void>): void { this.session.status = 'Working…'; this.redraw(); fn().then(() => { this.session.status = 'Ready'; this.redraw(); }).catch((error: Error) => { this.session.status = error.message; this.redraw(); }); }
   closeModal(): void { this.modal = ''; this.pending = null; this.pendingLabel = ''; this.redraw(); }
@@ -49,7 +49,7 @@ export class Studio {
     const action = this.keymap.handle(key); if (!action) return false; const s = this.session;
     this.safe(() => {
       if (action === 'play') this.playback.toggle();
-      else if (action === 'back' || action === 'forward') this.playback.seek(s.playheadMs + (action === 'back' ? -1 : 1) * (key.shift ? 1000 : Math.round(1000 / s.project.settings.fps)));
+      else if (action === 'back' || action === 'forward') { const direction = action === 'back' ? -1 : 1, fps = s.project.settings.fps; this.playback.seek(key.shift ? s.playheadMs + direction * 1000 : Math.round((Math.round(s.playheadMs * fps / 1000) + direction) * 1000 / fps)); }
       else if (action === 'next' || action === 'previous') { const clips = s.project.clips; if (clips.length) { const index = clips.findIndex(c => c.id === s.selectedClipId), c = clips[(index + (action === 'next' ? 1 : clips.length - 1)) % clips.length]; s.selectedClipId = c.id; s.selectedTrackId = c.trackId; this.playback.seek(c.timelineStartMs); } }
       else if (action === 'split') s.edit({ type: 'SPLIT_AT_PLAYHEAD', timeMs: s.playheadMs, clipId: s.selectedClipId || undefined });
       else if (action === 'ripple' || action === 'delete') s.edit({ type: action === 'ripple' ? 'RIPPLE_DELETE' : 'DELETE_CLIP', clipId: s.selectedClipId });
@@ -61,7 +61,7 @@ export class Studio {
       else if (action === 'fit') { this.timelineView.zoom = Math.max(10, projectDuration(s.project) / Math.max(1, (this.timelineView.rect?.columns || 100) - 6)); this.timelineView.offsetMs = 0; }
       else if (action === 'save') s.save();
       else if (action === 'quit') { if (s.dirty) this.modal = 'quit'; else this.quit(); }
-      else if (action === 'mute' || action === 'lock') { const track = s.project.tracks.find(t => t.id === s.selectedTrackId)!; s.history = { ...s.history, project: { ...s.project, tracks: s.project.tracks.map(t => t.id === track.id ? { ...t, muted: action === 'mute' ? !t.muted : t.muted, locked: action === 'lock' ? !t.locked : t.locked } : t) } }; s.dirty = true; }
+      else if (action === 'mute' || action === 'lock') { const track = s.project.tracks.find(t => t.id === s.selectedTrackId)!; s.edit({ type: 'UPDATE_TRACK', trackId: track.id, muted: action === 'mute' ? !track.muted : undefined, locked: action === 'lock' ? !track.locked : undefined }); }
       else { this.playback.pause(); this.modal = action; this.input = action === 'export' ? resolve('export.mp4') : action === 'filter' ? this.query : action === 'caption' ? s.project.captions.find(c => c.startMs <= s.playheadMs && c.endMs > s.playheadMs)?.text || '' : ''; }
     }); return true;
   }
@@ -79,6 +79,6 @@ export class Studio {
   }
   options(): AppOptions { return { view: frame => this.view(frame), keys: key => this.handleKey(key), mouse: true, theme, colors: 'truecolor', onSignal: async () => this.playback.dispose() }; }
 }
-export async function runStudio(session: Session, setupAgent?: (studio: Studio) => AppAgent): Promise<void> {
-  const studio = new Studio(session), agent = setupAgent ? setupAgent(studio) : undefined, app = runApp({ ...studio.options(), agent }); studio.quit = app.stop; studio.job(() => studio.warmAssets()); await app.done(); studio.playback.dispose();
+export async function runStudio(session: Session, setupAgent?: (studio: Studio) => AppAgent & { close?: () => void }): Promise<void> {
+  const studio = new Studio(session), agent = setupAgent ? setupAgent(studio) : undefined, app = runApp({ ...studio.options(), agent }); studio.quit = app.stop; studio.job(() => studio.warmAssets()); const code = await app.done(); studio.playback.dispose(); agent?.close?.(); process.exitCode = code;
 }

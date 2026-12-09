@@ -54,3 +54,32 @@ build caught SC1090 in validation (rewritten); core coverage then passed.
   the build process's `PATH`.
 - Native executable smoke tests: `--help`, `--new <temporary project>`, and
   `--check <temporary project>` passed. The temporary project was removed.
+
+## Milestones 2–5 verification
+
+| Checkpoint | Verification | Commit |
+| --- | --- | --- |
+| 1 | 19 core tests, native coverage/build and CLI baseline smoke | `993b68b` |
+| 2 | 23 tests, real FFmpeg pipeline, native build and CLI edit/export test | `33b0392` |
+| 3 | 30 tests, headless studio, playback, agent review, native build | `06b19db` |
+| 4 | 37 tests, real MCP transport, native CLI/MCP bridge tests and build | `8587992` |
+| 5 | 43 checks in default `node --test`; stripped release build; standalone and live-session smoke tests | Final implementation commit |
+
+The final native coverage report analyzes 7,852 statements with no blockers.
+It also reports runtime-typed paths, eleven checked JSON type claims, and one
+SC6101 performance warning. These are documented diagnostics, not failed checks.
+
+The standalone smoke copies the binary outside the repository, then exercises
+help, import, split, trim, captions, timestamped frame/contact-sheet rendering,
+MP4 export, and persistent undo/redo. The native CLI test also loads a version-1
+project without the optional `fadeOutMs` extension.
+
+A native studio session was exercised in a real PTY with MCP enabled. A separate
+native MCP client queried it, split a clip, observed two clips and `[AI]` IDs,
+received an export approval prompt, and was unable to approve it through agent
+keys. The request was denied and the dirty-quit confirmation exited cleanly.
+
+`npm ci` was tested, including the reproducible compatibility patch. Hardware
+encoder probing/fallback is implemented; actual media tests use software
+encoding. See [compatibility details](compatibility.md) for the Windows TCP
+adapter and the upstream compiler type-alias issue.

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { resolve } from 'node:path';
 test('real MCP stdio bridge connects to live tui/agent session and edits it', { timeout: 60000 }, async t => {
-  const host = spawn(process.execPath, [resolve('test/agent-host.ts')], { windowsHide: true, stdio: 'pipe' }); let errors = ''; host.stderr.on('data', b => { errors += b.toString(); });
+  const host = spawn(process.execPath, [resolve('tools/agent-host.ts')], { windowsHide: true, stdio: 'pipe' }); let errors = ''; host.stderr.on('data', b => { errors += b.toString(); });
   let bridge: ReturnType<typeof spawn> | null = null;
   t.after(() => { bridge?.kill(); host.kill(); });
   try {

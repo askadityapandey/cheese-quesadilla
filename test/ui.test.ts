@@ -35,3 +35,6 @@ test('agent markers accept or reject as a batch while preserving independent hum
 test('agent cannot review its own batch', () => {
   let s = setup().s.history; s = dispatch(s, { type: 'SPLIT_AT_PLAYHEAD', timeMs: 2000, origin: 'agent' }); assert.throws(() => dispatch(s, { type: 'ACCEPT_AGENT_BATCH', origin: 'agent' }), /human/);
 });
+test('repeated frame stepping stays aligned to the FPS grid', () => {
+  const { app, s } = setup(); for (let i = 0; i < 30; i++) app.press('l'); assert.equal(s.playheadMs, 1000); for (let i = 0; i < 30; i++) app.press('h'); assert.equal(s.playheadMs, 0);
+});

@@ -42,9 +42,11 @@ function serve(): void {
   };
   let buffer = ''; process.stdin.on('data', (chunk: Uint8Array) => { buffer += Buffer.from(chunk).toString('utf8'); const lines = buffer.split('\n'); buffer = lines.pop() || ''; for (const line of lines) if (line.trim()) handle(line).catch((e: Error) => fail(null, -32603, e.message)); });
 }
-export function spliceAgentServer(allow: (action: AgentAction) => boolean): AppAgent {
-  if (process.platform !== 'win32') return agentServer({ name: 'splice', allow });
+export function spliceAgentServer(allow: (action: AgentAction) => boolean): AppAgent & { close: () => void } {
+  if (process.platform !== 'win32') return { ...agentServer({ name: 'splice', allow }), close: () => {} };
+  let cleanup = () => {};
   return {
+    close: () => cleanup(),
     serve: () => { if (process.argv[2] !== 'mcp') return false; serve(); return true; },
     listen: (app: AgentApp) => {
       const agent = createAgent(app, { allow }), token = randomBytes(32).toString('hex'), marker = join(directory(), `${process.pid}.json`);
@@ -56,7 +58,7 @@ export function spliceAgentServer(allow: (action: AgentAction) => boolean): AppA
       });
       server.on('error', (error: Error) => { process.stderr.write(`SPLICE MCP: ${error.message}\n`); });
       server.listen(0, '127.0.0.1', () => { const address = server.address(); if (address && typeof address === 'object') writeFileSync(marker, JSON.stringify({ port: address.port, token }), { mode: 0o600 }); });
-      process.on('exit', () => { server.close(); try { unlinkSync(marker); } catch {} });
+      cleanup = () => { server.close(); try { unlinkSync(marker); } catch {} }; process.on('exit', cleanup);
     },
   };
 }

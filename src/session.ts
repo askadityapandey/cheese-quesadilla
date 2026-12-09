@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, statSync } from 'node:fs';
-import { dirname, join, resolve, basename } from 'node:path';
+import { dirname, join, resolve, basename, relative } from 'node:path';
 import { createHash } from 'node:crypto';
 import { createProject, validateProject, projectDuration, duration } from './schema.ts';
 import type { Project, Span } from './schema.ts';
@@ -14,7 +14,17 @@ export class Session {
     this.history = createHistory(existsSync(path) ? validateProject(JSON.parse(readFileSync(path, 'utf8'))) : createProject(basename(path, '.splice.json')));
     this.savedJson = JSON.stringify(this.history.project);
     const journal = join(this.engine.cacheDir, 'history.json');
-    if (existsSync(journal)) { try { const data = JSON.parse(readFileSync(journal, 'utf8')) as { projectJson: string; history: History; playheadMs: number }; if (data.projectJson === this.savedJson) { for (const p of [...data.history.past, ...data.history.future]) validateProject(p); this.history = { ...createHistory(this.history.project), past: data.history.past.slice(-200), future: data.history.future.slice(0, 200) }; this.playheadMs = Math.max(0, Math.min(projectDuration(this.project), data.playheadMs || 0)); } } catch {} }
+    if (existsSync(journal)) {
+      try {
+        const data = JSON.parse(readFileSync(journal, 'utf8')) as { projectJson: string; history: History; playheadMs: number };
+        if (data.projectJson === this.savedJson) {
+          for (const p of [...data.history.past, ...data.history.future]) validateProject(p);
+          if (data.history.agentBaseline) validateProject(data.history.agentBaseline);
+          this.history = { ...createHistory(this.history.project), past: data.history.past.slice(-200), future: data.history.future.slice(0, 200), lastAgentBatch: data.history.lastAgentBatch || [], agentBaseline: data.history.agentBaseline || null, humanSinceAgent: data.history.humanSinceAgent || [], commands: data.history.commands || [] };
+          this.playheadMs = Math.max(0, Math.min(projectDuration(this.project), data.playheadMs || 0));
+        }
+      } catch {}
+    }
     this.selectedClipId = this.project.clips[0]?.id || '';
   }
   get project(): Project { return this.history.project; }
@@ -23,6 +33,11 @@ export class Session {
   seek(timeMs: number): void { if (!Number.isFinite(timeMs)) throw new Error('Invalid seek time'); this.playheadMs = Math.round(Math.max(0, Math.min(projectDuration(this.project), timeMs))); }
   save(path = this.path): void {
     const target = resolve(path), temp = target + '.splice-writing'; mkdirSync(dirname(target), { recursive: true });
+    if (target !== this.path) {
+      const rebase = (p: Project): Project => ({ ...p, assets: p.assets.map(a => ({ ...a, path: relative(dirname(target), resolve(dirname(this.path), a.path)).replace(/\\/g, '/') })) });
+      this.history = { ...this.history, project: rebase(this.project), past: this.history.past.map(rebase), future: this.history.future.map(rebase), agentBaseline: this.history.agentBaseline ? rebase(this.history.agentBaseline) : null };
+      if (this.engine instanceof FfmpegRenderEngine) this.engine = new FfmpegRenderEngine(target, this.engine.cacheOverride);
+    }
     writeFileSync(temp, JSON.stringify(this.project, null, 2) + '\n'); renameSync(temp, target); this.path = target;
     this.savedJson = JSON.stringify(this.project); this.dirty = false;
     mkdirSync(this.engine.cacheDir, { recursive: true }); const journal = join(this.engine.cacheDir, 'history.json');
@@ -33,7 +48,7 @@ export class Session {
     if (full.toLowerCase().endsWith('.srt')) { this.edit({ type: 'IMPORT_SRT', text: readFileSync(full, 'utf8') }); return; }
     const info = await this.engine.probe(full), stat = statSync(full), id = 'asset_' + createHash('sha256').update(full + ':' + stat.size + ':' + stat.mtimeMs).digest('hex').slice(0, 12);
     const asset = this.project.assets.find(a => a.id === id);
-    if (!asset) { const imported = { id, path: full, kind: info.kind, durationMs: info.durationMs, width: info.width, height: info.height, fps: info.fps, hasAudio: info.hasAudio }; const wasEmpty = !this.project.clips.length; this.edit({ type: 'IMPORT_ASSET', asset: imported }); if (wasEmpty && track && track !== (info.kind === 'audio' ? 'A1' : 'V1')) this.edit({ type: 'MOVE_CLIP', clipId: this.project.clips[0].id, trackId: track, timeMs: 0 }); else if (!wasEmpty) this.edit({ type: 'ADD_CLIP', assetId: id, trackId: track || (info.kind === 'audio' ? 'A1' : 'V1') }); }
+    if (!asset) { const imported = { id, path: relative(dirname(this.path), full).replace(/\\/g, '/'), kind: info.kind, durationMs: info.durationMs, width: info.width, height: info.height, fps: info.fps, hasAudio: info.hasAudio }; const wasEmpty = !this.project.clips.length; this.edit({ type: 'IMPORT_ASSET', asset: imported }); if (wasEmpty && track && track !== (info.kind === 'audio' ? 'A1' : 'V1')) this.edit({ type: 'MOVE_CLIP', clipId: this.project.clips[0].id, trackId: track, timeMs: 0 }); else if (!wasEmpty) this.edit({ type: 'ADD_CLIP', assetId: id, trackId: track || (info.kind === 'audio' ? 'A1' : 'V1') }); }
     else this.edit({ type: 'ADD_CLIP', assetId: id, trackId: track || (asset.kind === 'audio' ? 'A1' : 'V1') });
   }
   async detect(clipId = this.selectedClipId, noiseDb = -32, minMs = 350): Promise<Span[]> {
@@ -43,6 +58,6 @@ export class Session {
     this.silences = spans.map(s => ({ startMs: Math.max(c.sourceInMs, s.startMs), endMs: Math.min(c.sourceOutMs, s.endMs) })).filter(s => s.endMs > s.startMs); return this.silences;
   }
   snapshot(): object {
-    return { version: 1, name: this.project.name, settings: this.project.settings, playheadMs: this.playheadMs, selectedClipId: this.selectedClipId, selectedTrackId: this.selectedTrackId, durationMs: projectDuration(this.project), assets: this.project.assets, tracks: this.project.tracks, clips: this.project.clips.map(c => ({ ...c, durationMs: duration(c) })), captions: this.project.captions, silences: this.silences, status: this.status, warnings: this.project.assets.filter(a => !existsSync(a.path)).map(a => `Missing asset: ${a.path}`) };
+    return { version: 1, name: this.project.name, settings: this.project.settings, playheadMs: this.playheadMs, selectedClipId: this.selectedClipId, selectedTrackId: this.selectedTrackId, durationMs: projectDuration(this.project), assets: this.project.assets, tracks: this.project.tracks, clips: this.project.clips.map(c => ({ ...c, durationMs: duration(c) })), captions: this.project.captions, lastAgentBatch: this.history.lastAgentBatch, silences: this.silences, status: this.status, warnings: this.project.assets.filter(a => !existsSync(resolve(dirname(this.path), a.path))).map(a => `Missing asset: ${a.path}`) };
   }
 }

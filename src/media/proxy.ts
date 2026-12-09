@@ -12,7 +12,7 @@ export async function buildProxy(input: string, output: string, durationMs: numb
   if (existsSync(output)) return output;
   mkdirSync(dirname(output), { recursive: true }); const temp = output + '.partial.mp4';
   try {
-    await execute('ffmpeg', ['-v', 'error', '-y', '-i', input, '-an', '-vf', 'scale=480:270:force_original_aspect_ratio=decrease,pad=480:270:(ow-iw)/2:(oh-ih)/2,fps=24', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '28', '-g', '1', '-progress', 'pipe:1', temp], line => { if (line.startsWith('out_time_us=')) progress?.(Math.min(1, +line.slice(12) / (durationMs * 1000))); });
+    await execute('ffmpeg', ['-v', 'error', '-y', '-i', input, '-an', '-vf', 'scale=480:270:force_original_aspect_ratio=decrease:force_divisible_by=2,fps=24', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '28', '-g', '1', '-progress', 'pipe:1', temp], line => { if (line.startsWith('out_time_us=')) progress?.(Math.min(1, +line.slice(12) / (durationMs * 1000))); });
     renameSync(temp, output); progress?.(1); return output;
   } catch (error) { if (existsSync(temp)) unlinkSync(temp); throw error; }
 }
