@@ -1,0 +1,13 @@
+{
+  "name": "splice",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node src/index.ts",
+    "test": "node --test test/*.test.ts",
+    "coverage:native": "scriptc coverage src/index.ts",
+    "build": "scriptc build src/index.ts -o dist/splice --strip"
+  },
+  "dependencies": { "tui": "0.4.1" }
+}
