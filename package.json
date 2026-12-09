@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "postinstall": "node tools/patch-tui.ts",
     "start": "node src/index.ts",
     "test": "node --test test/*.test.ts",
     "coverage:native": "scriptc coverage src/index.ts",

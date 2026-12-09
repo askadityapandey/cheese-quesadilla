@@ -1,0 +1,12 @@
+import { createTestApp } from 'tui';
+import { Studio } from '../src/ui/app.ts';
+import { Session } from '../src/session.ts';
+import { AgentController } from '../src/agent.ts';
+import { createProject, createClip } from '../src/schema.ts';
+import { createHistory } from '../src/state.ts';
+const session = new Session('transport-test.splice.json'), project = createProject('Transport fixture');
+project.assets.push({ id: 'a', path: 'unused.mp4', kind: 'video', durationMs: 4000, hasAudio: false }); project.clips.push(createClip('clip_1', project.assets[0])); session.history = createHistory(project);
+const studio = new Studio(session); studio.playback.requestFrame = async () => {}; const controller = new AgentController(studio);
+const app = createTestApp({ ...studio.options(), columns: 120, rows: 40 }); controller.server().listen(app);
+setTimeout(() => console.log('READY'), 100);
+process.stdin.on('data', () => process.exit(0));

@@ -13,6 +13,7 @@ import { inspector } from './inspector.ts';
 import { timeline } from './timeline.ts';
 import type { TimelineView } from './timeline.ts';
 import { modals } from './modals.ts';
+import type { AppAgent } from 'tui';
 export class Studio {
   session: Session; modal = ''; input = ''; query = ''; image: Image | null = null; playback: Playback; timelineView: TimelineView = { zoom: 100, offsetMs: 0, rect: null }; aspect: '16:9' | '9:16' = '16:9'; preset: 'auto' | 'software' = 'auto'; noiseDb = -32; minMs = 350; pendingLabel = ''; pending: (() => void) | null = null; redraw = () => {}; quit = () => {}; drawAgent: ((frame: Frame) => void) | null = null;
   keymap = createKeymap([
@@ -78,6 +79,6 @@ export class Studio {
   }
   options(): AppOptions { return { view: frame => this.view(frame), keys: key => this.handleKey(key), mouse: true, theme, colors: 'truecolor', onSignal: async () => this.playback.dispose() }; }
 }
-export async function runStudio(session: Session): Promise<void> {
-  const studio = new Studio(session), app = runApp(studio.options()); studio.quit = app.stop; studio.job(() => studio.warmAssets()); await app.done(); studio.playback.dispose();
+export async function runStudio(session: Session, setupAgent?: (studio: Studio) => AppAgent): Promise<void> {
+  const studio = new Studio(session), agent = setupAgent ? setupAgent(studio) : undefined, app = runApp({ ...studio.options(), agent }); studio.quit = app.stop; studio.job(() => studio.warmAssets()); await app.done(); studio.playback.dispose();
 }

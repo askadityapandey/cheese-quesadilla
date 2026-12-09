@@ -4,6 +4,8 @@ import { createProject } from './schema.ts';
 import { Session } from './session.ts';
 import { FfmpegRenderEngine } from './media/engine.ts';
 import { runStudio } from './ui/app.ts';
+import { AgentController } from './agent.ts';
+import { spliceAgentServer } from './agent-transport.ts';
 const help = `SPLICE — local-first terminal video editor
 Usage: splice <command> <project.splice.json> [options]
   inspect, import <media|srt> [--track V1|V2|A1|T1], split --at <ms>,
@@ -19,12 +21,13 @@ Studio: splice <project|media> [--agent]. MCP bridge: splice mcp`;
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (!args.length || args.includes('--help')) { console.log(help); return; }
+  if (args[0] === 'mcp') { spliceAgentServer(() => false).serve(); return; }
   const option = (name: string, fallback = ''): string => { const i = args.indexOf(name); if (i < 0) return fallback; if (i + 1 >= args.length) throw new Error(`Missing value for ${name}`); return args[i + 1]; };
   const number = (name: string, fallback = 0): number => { const n = Number(option(name, String(fallback))); if (!Number.isFinite(n)) throw new Error(`Invalid ${name}`); return n; };
   const required = (name: string): string => { const v = option(name); if (!v) throw new Error(`Required ${name}`); return v; };
   if (args[0] === '--new') { if (!args[1]) throw new Error('Missing path'); writeFileSync(args[1], JSON.stringify(createProject(), null, 2) + '\n', { flag: 'wx' }); return; }
   if (!['inspect', '--check', 'import', 'split', 'add-clip', 'ripple-delete', 'delete', 'move', 'trim', 'effects', 'jumpcut', 'caption', 'undo', 'redo', 'export', 'frame', 'contact-sheet'].includes(args[0])) {
-    const path = args[0].endsWith('.json') ? args[0] : resolve('project.splice.json'); const studioSession = new Session(path, new FfmpegRenderEngine(path, option('--cache-dir') || undefined)); if (!args[0].endsWith('.json')) await studioSession.import(args[0]); await runStudio(studioSession); return;
+    const path = args[0].endsWith('.json') ? args[0] : resolve('project.splice.json'); const studioSession = new Session(path, new FfmpegRenderEngine(path, option('--cache-dir') || undefined)); if (!args[0].endsWith('.json')) await studioSession.import(args[0]); await runStudio(studioSession, args.includes('--agent') ? studio => new AgentController(studio).server() : undefined); return;
   }
   let command = args[0], projectPath = command === 'caption' ? args[2] : args[1];
   if (command === '--check') command = 'inspect';

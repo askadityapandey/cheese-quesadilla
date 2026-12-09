@@ -137,7 +137,7 @@ export function dispatch(state: History, cmd: Command): History {
   next.commands = [...state.commands, { ...cmd, origin }].slice(-200);
   if (origin === 'agent') {
     const baseline = state.agentBaseline !== null ? state.agentBaseline : state.project; next.agentBaseline = baseline;
-    const before = new Map<string, string>(); for (const c of baseline.clips) before.set(c.id, JSON.stringify(c)); for (const c of baseline.captions) before.set(c.id, JSON.stringify(c));
+    const before = new Map<string, string>(); for (const c of state.project.clips) before.set(c.id, JSON.stringify(c)); for (const c of state.project.captions) before.set(c.id, JSON.stringify(c));
     const after = new Map<string, string>(); for (const c of next.project.clips) after.set(c.id, JSON.stringify(c)); for (const c of next.project.captions) after.set(c.id, JSON.stringify(c));
     next.lastAgentBatch = [...new Set([...state.lastAgentBatch, ...[...before.keys(), ...after.keys()].filter(id => before.get(id) !== after.get(id))])];
   } else if (state.agentBaseline) next.humanSinceAgent = [...state.humanSinceAgent, core];
