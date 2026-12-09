@@ -1,6 +1,6 @@
 import { createClip, duration, endOf, parseSrt, validateProject } from './schema.ts';
 import type { Asset, Caption, Clip, Project, Span } from './schema.ts';
-export type Command =
+type BaseCommand =
   | { type: 'IMPORT_ASSET'; asset: Asset }
   | { type: 'ADD_CLIP'; assetId: string; trackId: string; timelineStartMs?: number; sourceInMs?: number; sourceOutMs?: number; id?: string }
   | { type: 'SPLIT_AT_PLAYHEAD'; timeMs: number; clipId?: string; trackId?: string }
@@ -16,11 +16,13 @@ export type Command =
   | { type: 'IMPORT_SRT'; text: string }
   | { type: 'UNDO' }
   | { type: 'REDO' };
-export interface History { project: Project; past: Project[]; future: Project[] }
+export type CoreCommand = BaseCommand & { origin?: 'human' | 'agent' };
+export type Command = CoreCommand | ({ type: 'ACCEPT_AGENT_BATCH' | 'REJECT_AGENT_BATCH'; origin?: 'human' | 'agent' });
+export interface History { project: Project; past: Project[]; future: Project[]; lastAgentBatch: string[]; agentBaseline: Project | null; humanSinceAgent: CoreCommand[]; commands: Command[] }
 const copy = <T>(v: T): T => JSON.parse(JSON.stringify(v));
-export const createHistory = (project: Project): History => ({ project: copy(validateProject(project)), past: [], future: [] });
+export const createHistory = (project: Project): History => ({ project: copy(validateProject(project)), past: [], future: [], lastAgentBatch: [], agentBaseline: null, humanSinceAgent: [], commands: [] });
 function nextId(p: Project, prefix: string): string {
-  const ids = new Set([...p.clips, ...p.captions].map(c => c.id));
+  const ids = new Set([...p.clips.map(c => c.id), ...p.captions.map(c => c.id)]);
   let i = 1; while (ids.has(`${prefix}_${i}`)) i++; return `${prefix}_${i}`;
 }
 function unlocked(p: Project, trackId: string): boolean {
@@ -38,7 +40,7 @@ function place(p: Project, c: Clip, wanted: number, snapMs = 0): number {
   for (const o of others) if (start < endOf(o) && start + duration(c) > o.timelineStartMs) start = endOf(o);
   return start;
 }
-export function reduceProject(original: Project, command: Exclude<Command, { type: 'UNDO' | 'REDO' }>): Project {
+export function reduceProject(original: Project, command: Exclude<CoreCommand, { type: 'UNDO' | 'REDO' }>): Project {
   const p = copy(original), cmd = command;
   if (cmd.type === 'IMPORT_ASSET') {
     if (p.assets.some(a => a.id === cmd.asset.id)) throw new Error('Duplicate asset');
@@ -111,9 +113,33 @@ export function reduceProject(original: Project, command: Exclude<Command, { typ
   }
   return JSON.stringify(p) === JSON.stringify(original) ? original : p;
 }
-export function dispatch(state: History, cmd: Command): History {
-  if (cmd.type === 'UNDO') { const project = state.past.at(-1); return project ? { project, past: state.past.slice(0, -1), future: [state.project, ...state.future].slice(0, 200) } : state; }
-  if (cmd.type === 'REDO') { const project = state.future[0]; return project ? { project, past: [...state.past, state.project].slice(-200), future: state.future.slice(1) } : state; }
+function coreDispatch(state: History, cmd: CoreCommand): History {
+  if (cmd.type === 'UNDO') { const project = state.past.at(-1); return project ? { ...state, project, past: state.past.slice(0, -1), future: [state.project, ...state.future].slice(0, 200) } : state; }
+  if (cmd.type === 'REDO') { const project = state.future[0]; return project ? { ...state, project, past: [...state.past, state.project].slice(-200), future: state.future.slice(1) } : state; }
   const project = reduceProject(state.project, cmd);
-  return project === state.project ? state : { project, past: [...state.past, state.project].slice(-200), future: [] };
+  return project === state.project ? state : { ...state, project, past: [...state.past, state.project].slice(-200), future: [] };
+}
+export function dispatch(state: History, cmd: Command): History {
+  const origin = cmd.origin || 'human';
+  if (cmd.type === 'ACCEPT_AGENT_BATCH' || cmd.type === 'REJECT_AGENT_BATCH') {
+    if (origin !== 'human') throw new Error('Agent batch review requires a human');
+    if (!state.agentBaseline) return state;
+    let project = state.project;
+    if (cmd.type === 'REJECT_AGENT_BATCH') {
+      let replay = createHistory(state.agentBaseline);
+      for (const human of state.humanSinceAgent) replay = coreDispatch(replay, human);
+      project = replay.project;
+    }
+    return { ...state, project, past: project === state.project ? state.past : [...state.past, state.project].slice(-200), future: [], lastAgentBatch: [], agentBaseline: null, humanSinceAgent: [], commands: [...state.commands, { ...cmd, origin }].slice(-200) };
+  }
+  const core = cmd as CoreCommand;
+  const next = coreDispatch(state, core); if (next === state) return state;
+  next.commands = [...state.commands, { ...cmd, origin }].slice(-200);
+  if (origin === 'agent') {
+    const baseline = state.agentBaseline !== null ? state.agentBaseline : state.project; next.agentBaseline = baseline;
+    const before = new Map<string, string>(); for (const c of baseline.clips) before.set(c.id, JSON.stringify(c)); for (const c of baseline.captions) before.set(c.id, JSON.stringify(c));
+    const after = new Map<string, string>(); for (const c of next.project.clips) after.set(c.id, JSON.stringify(c)); for (const c of next.project.captions) after.set(c.id, JSON.stringify(c));
+    next.lastAgentBatch = [...new Set([...state.lastAgentBatch, ...[...before.keys(), ...after.keys()].filter(id => before.get(id) !== after.get(id))])];
+  } else if (state.agentBaseline) next.humanSinceAgent = [...state.humanSinceAgent, core];
+  return next;
 }

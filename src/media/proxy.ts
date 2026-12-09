@@ -1,6 +1,13 @@
 import { existsSync, mkdirSync, renameSync, unlinkSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { execute } from './process.ts';
+import { spawn } from 'node:child_process';
+export function streamFrames(path: string, sourceMs: number, sourceEndMs: number, speed: number, width: number, height: number, onFrame: (pixels: Uint8Array) => void): () => void {
+  const child = spawn('ffmpeg', ['-v', 'error', '-readrate', String(speed), '-ss', String(sourceMs / 1000), '-i', path, '-t', String((sourceEndMs - sourceMs) / 1000), '-an', '-vf', `scale=${width}:${height},fps=${20 / speed}`, '-f', 'rawvideo', '-pix_fmt', 'rgba', 'pipe:1'], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  let pending = Buffer.alloc(0), stopped = false; const size = width * height * 4;
+  child.stdout!.on('data', (data: Buffer) => { if (stopped) return; pending = Buffer.concat([pending, data]); while (pending.length >= size) { onFrame(new Uint8Array(pending.subarray(0, size))); pending = pending.subarray(size); } });
+  child.on('error', () => {}); return () => { stopped = true; child.kill(); };
+}
 export async function buildProxy(input: string, output: string, durationMs: number, progress?: (ratio: number) => void): Promise<string> {
   if (existsSync(output)) return output;
   mkdirSync(dirname(output), { recursive: true }); const temp = output + '.partial.mp4';

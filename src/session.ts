@@ -8,7 +8,7 @@ import type { Command, History } from './state.ts';
 import { FfmpegRenderEngine } from './media/engine.ts';
 import type { RenderEngine } from './media/engine.ts';
 export class Session {
-  path: string; history: History; engine: RenderEngine; playheadMs = 0; selectedClipId = ''; selectedTrackId = 'V1'; silences: Span[] = []; status = 'Ready'; dirty = false; savedJson = '';
+  path: string; history: History; engine: RenderEngine; playheadMs = 0; selectedClipId = ''; selectedTrackId = 'V1'; silences: Span[] = []; status = 'Ready'; dirty = false; savedJson = ''; defaultOrigin: 'human' | 'agent' = 'human';
   constructor(path: string, engine?: RenderEngine) {
     this.path = resolve(path); this.engine = engine || new FfmpegRenderEngine(path);
     this.history = createHistory(existsSync(path) ? validateProject(JSON.parse(readFileSync(path, 'utf8'))) : createProject(basename(path, '.splice.json')));
@@ -18,7 +18,8 @@ export class Session {
     this.selectedClipId = this.project.clips[0]?.id || '';
   }
   get project(): Project { return this.history.project; }
-  edit(cmd: Command): void { this.history = dispatch(this.history, cmd); this.dirty = JSON.stringify(this.project) !== this.savedJson; if (!this.project.clips.some(c => c.id === this.selectedClipId)) this.selectedClipId = this.project.clips[0]?.id || ''; }
+  onChange = () => {};
+  edit(cmd: Command): void { this.history = dispatch(this.history, { ...cmd, origin: cmd.origin || this.defaultOrigin }); this.dirty = JSON.stringify(this.project) !== this.savedJson; if (!this.project.clips.some(c => c.id === this.selectedClipId)) this.selectedClipId = this.project.clips[0]?.id || ''; this.onChange(); }
   seek(timeMs: number): void { if (!Number.isFinite(timeMs)) throw new Error('Invalid seek time'); this.playheadMs = Math.round(Math.max(0, Math.min(projectDuration(this.project), timeMs))); }
   save(path = this.path): void {
     const target = resolve(path), temp = target + '.splice-writing'; mkdirSync(dirname(target), { recursive: true });
