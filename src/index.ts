@@ -1,14 +1,53 @@
-import { readFileSync, writeFileSync } from 'node:fs';
-import { createProject, validateProject } from './schema.ts';
-import { createHistory } from './state.ts';
-const args = process.argv.slice(2);
-if (args.includes('--help') || !args.length) {
-  console.log('SPLICE — local-first video editor\nUsage: splice [project.splice.json | media.mp4] [--agent] [--export out.mp4]\nCore baseline: --new <path> creates a project; --check <path> validates one.');
-} else if (args[0] === '--new') {
-  if (!args[1]) throw new Error('Missing project path');
-  writeFileSync(args[1], JSON.stringify(createHistory(createProject()).project, null, 2) + '\n', { flag: 'wx' });
-} else if (args[0] === '--check') {
-  if (!args[1]) throw new Error('Missing project path');
-  const project = validateProject(JSON.parse(readFileSync(args[1], 'utf8')));
-  console.log(`${project.name}: valid version ${project.version}`);
-} else { console.error('Studio UI is not implemented in this core baseline. Run --help.'); process.exitCode = 1; }
+import { writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { createProject } from './schema.ts';
+import { Session } from './session.ts';
+import { FfmpegRenderEngine } from './media/engine.ts';
+const help = `SPLICE — local-first terminal video editor
+Usage: splice <command> <project.splice.json> [options]
+  inspect, import <media|srt> [--track V1|V2|A1|T1], split --at <ms>,
+  add-clip --asset <id> --track <id> [--at <ms>],
+  ripple-delete --clip <id>, delete --clip <id>, move --clip <id> --at <ms>,
+  trim --clip <id> [--in <source-ms>] [--out <source-ms>],
+  effects --clip <id> --props '<JSON>', jumpcut [--dry-run] [--noise-db -32] [--min-ms 350],
+  caption add|update|delete <project> --start <ms> --end <ms> --text <text> [--id <id>],
+  undo, redo, export -o <out.mp4> [--aspect 16:9|9:16] [--overwrite],
+  frame --at <ms> -o <out.png>, contact-sheet --from <ms> --to <ms> --cols 4 -o <sheet.png>
+Options: --json, --cache-dir <path>. --new <path> creates a project; --check <path> validates.
+Studio: splice <project|media> [--agent]. MCP bridge: splice mcp`;
+async function main(): Promise<void> {
+  const args = process.argv.slice(2);
+  if (!args.length || args.includes('--help')) { console.log(help); return; }
+  const option = (name: string, fallback = ''): string => { const i = args.indexOf(name); if (i < 0) return fallback; if (i + 1 >= args.length) throw new Error(`Missing value for ${name}`); return args[i + 1]; };
+  const number = (name: string, fallback = 0): number => { const n = Number(option(name, String(fallback))); if (!Number.isFinite(n)) throw new Error(`Invalid ${name}`); return n; };
+  const required = (name: string): string => { const v = option(name); if (!v) throw new Error(`Required ${name}`); return v; };
+  if (args[0] === '--new') { if (!args[1]) throw new Error('Missing path'); writeFileSync(args[1], JSON.stringify(createProject(), null, 2) + '\n', { flag: 'wx' }); return; }
+  let command = args[0], projectPath = command === 'caption' ? args[2] : args[1];
+  if (command === '--check') command = 'inspect';
+  if (!projectPath) throw new Error('Missing project path');
+  const session = new Session(projectPath, new FfmpegRenderEngine(projectPath, option('--cache-dir') || undefined));
+  let mutate = false, result: object = {};
+  if (command === 'inspect') result = session.snapshot();
+  else if (command === 'import') { if (!args[2]) throw new Error('Missing media path'); await session.import(args[2], option('--track') || undefined); mutate = true; }
+  else if (command === 'split') { session.edit({ type: 'SPLIT_AT_PLAYHEAD', timeMs: number('--at'), trackId: option('--track') || undefined }); mutate = true; }
+  else if (command === 'add-clip') { session.edit({ type: 'ADD_CLIP', assetId: required('--asset'), trackId: option('--track', 'V1'), timelineStartMs: number('--at'), sourceInMs: number('--in'), sourceOutMs: args.includes('--out') ? number('--out') : undefined }); mutate = true; }
+  else if (command === 'ripple-delete' || command === 'delete') { session.edit({ type: command === 'delete' ? 'DELETE_CLIP' : 'RIPPLE_DELETE', clipId: required('--clip') }); mutate = true; }
+  else if (command === 'move') { session.edit({ type: 'MOVE_CLIP', clipId: required('--clip'), timeMs: number('--at'), trackId: option('--track') || undefined }); mutate = true; }
+  else if (command === 'trim') { if (args.includes('--in')) session.edit({ type: 'TRIM_IN', clipId: required('--clip'), sourceMs: number('--in') }); if (args.includes('--out')) session.edit({ type: 'TRIM_OUT', clipId: required('--clip'), sourceMs: number('--out') }); mutate = true; }
+  else if (command === 'effects') { session.edit({ type: 'UPDATE_CLIP_PROPS', clipId: required('--clip'), props: JSON.parse(required('--props')) }); mutate = true; }
+  else if (command === 'jumpcut') { const clipId = option('--clip', session.selectedClipId), spans = await session.detect(clipId, number('--noise-db', -32), number('--min-ms', 350)); result = { spans }; if (!args.includes('--dry-run')) { session.edit({ type: 'APPLY_SILENCE_CUTS', clipId, spans }); mutate = true; } }
+  else if (command === 'caption') {
+    const action = args[1], id = option('--id', `cap_${session.project.captions.length + 1}`);
+    if (action === 'delete') session.edit({ type: 'DELETE_CAPTION', id: required('--id') });
+    else { const caption = { id, startMs: number('--start'), endMs: number('--end'), text: required('--text'), style: option('--style', 'bold-box') as 'bold-box', position: option('--position', 'bottom') as 'bottom' }; if (action === 'update') session.edit({ type: 'UPDATE_CAPTION', id: required('--id'), props: caption }); else if (action === 'add') session.edit({ type: 'ADD_CAPTION', caption }); else throw new Error('Unknown caption command'); } mutate = true;
+  } else if (command === 'undo' || command === 'redo') { session.edit({ type: command === 'undo' ? 'UNDO' : 'REDO' }); mutate = true; }
+  else if (command === 'export') { const aspect = option('--aspect'); if (aspect && aspect !== '16:9' && aspect !== '9:16') throw new Error('Invalid aspect'); result = { outputPath: await session.engine.exportTimeline(session.project, resolve(required('-o')), { aspect: aspect === '9:16' ? '9:16' : aspect === '16:9' ? '16:9' : undefined, overwrite: args.includes('--overwrite') }) }; }
+  else if (command === 'frame') result = { outputPath: await session.engine.grabFrame(session.project, resolve(required('-o')), number('--at')) };
+  else if (command === 'contact-sheet') result = { outputPath: await session.engine.extractContactSheet(session.project, resolve(required('-o')), number('--from'), number('--to'), number('--cols', 4), number('--count', 8)) };
+  else throw new Error(`Unknown command: ${command}`);
+  if (mutate) session.save();
+  const output = { ok: true, command, ...result, ...(mutate ? { timeline: session.snapshot() } : {}) };
+  console.log(JSON.stringify(output, null, args.includes('--json') ? undefined : 2));
+}
+main().catch((error: Error) => { if (process.argv.includes('--json')) console.log(JSON.stringify({ ok: false, error: error.message })); else console.error(error.message); process.exitCode = 1; });
+

@@ -1,0 +1,47 @@
+import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, statSync } from 'node:fs';
+import { dirname, join, resolve, basename } from 'node:path';
+import { createHash } from 'node:crypto';
+import { createProject, validateProject, projectDuration, duration } from './schema.ts';
+import type { Project, Span } from './schema.ts';
+import { createHistory, dispatch } from './state.ts';
+import type { Command, History } from './state.ts';
+import { FfmpegRenderEngine } from './media/engine.ts';
+import type { RenderEngine } from './media/engine.ts';
+export class Session {
+  path: string; history: History; engine: RenderEngine; playheadMs = 0; selectedClipId = ''; selectedTrackId = 'V1'; silences: Span[] = []; status = 'Ready'; dirty = false; savedJson = '';
+  constructor(path: string, engine?: RenderEngine) {
+    this.path = resolve(path); this.engine = engine || new FfmpegRenderEngine(path);
+    this.history = createHistory(existsSync(path) ? validateProject(JSON.parse(readFileSync(path, 'utf8'))) : createProject(basename(path, '.splice.json')));
+    this.savedJson = JSON.stringify(this.history.project);
+    const journal = join(this.engine.cacheDir, 'history.json');
+    if (existsSync(journal)) { try { const data = JSON.parse(readFileSync(journal, 'utf8')) as { projectJson: string; history: History; playheadMs: number }; if (data.projectJson === this.savedJson) { for (const p of [...data.history.past, ...data.history.future]) validateProject(p); this.history = { ...createHistory(this.history.project), past: data.history.past.slice(-200), future: data.history.future.slice(0, 200) }; this.playheadMs = Math.max(0, Math.min(projectDuration(this.project), data.playheadMs || 0)); } } catch {} }
+    this.selectedClipId = this.project.clips[0]?.id || '';
+  }
+  get project(): Project { return this.history.project; }
+  edit(cmd: Command): void { this.history = dispatch(this.history, cmd); this.dirty = JSON.stringify(this.project) !== this.savedJson; if (!this.project.clips.some(c => c.id === this.selectedClipId)) this.selectedClipId = this.project.clips[0]?.id || ''; }
+  seek(timeMs: number): void { if (!Number.isFinite(timeMs)) throw new Error('Invalid seek time'); this.playheadMs = Math.round(Math.max(0, Math.min(projectDuration(this.project), timeMs))); }
+  save(path = this.path): void {
+    const target = resolve(path), temp = target + '.splice-writing'; mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(temp, JSON.stringify(this.project, null, 2) + '\n'); renameSync(temp, target); this.path = target;
+    this.savedJson = JSON.stringify(this.project); this.dirty = false;
+    mkdirSync(this.engine.cacheDir, { recursive: true }); const journal = join(this.engine.cacheDir, 'history.json');
+    writeFileSync(journal + '.tmp', JSON.stringify({ projectJson: this.savedJson, history: this.history, playheadMs: this.playheadMs })); renameSync(journal + '.tmp', journal);
+  }
+  async import(path: string, track?: string): Promise<void> {
+    const full = resolve(path);
+    if (full.toLowerCase().endsWith('.srt')) { this.edit({ type: 'IMPORT_SRT', text: readFileSync(full, 'utf8') }); return; }
+    const info = await this.engine.probe(full), stat = statSync(full), id = 'asset_' + createHash('sha256').update(full + ':' + stat.size + ':' + stat.mtimeMs).digest('hex').slice(0, 12);
+    const asset = this.project.assets.find(a => a.id === id);
+    if (!asset) { const imported = { id, path: full, kind: info.kind, durationMs: info.durationMs, width: info.width, height: info.height, fps: info.fps, hasAudio: info.hasAudio }; const wasEmpty = !this.project.clips.length; this.edit({ type: 'IMPORT_ASSET', asset: imported }); if (wasEmpty && track && track !== (info.kind === 'audio' ? 'A1' : 'V1')) this.edit({ type: 'MOVE_CLIP', clipId: this.project.clips[0].id, trackId: track, timeMs: 0 }); else if (!wasEmpty) this.edit({ type: 'ADD_CLIP', assetId: id, trackId: track || (info.kind === 'audio' ? 'A1' : 'V1') }); }
+    else this.edit({ type: 'ADD_CLIP', assetId: id, trackId: track || (asset.kind === 'audio' ? 'A1' : 'V1') });
+  }
+  async detect(clipId = this.selectedClipId, noiseDb = -32, minMs = 350): Promise<Span[]> {
+    const c = this.project.clips.find(c => c.id === clipId); if (!c) throw new Error('Select a clip for silence detection'); const a = this.project.assets.find(a => a.id === c.assetId)!;
+    if (!a.hasAudio) throw new Error('Selected clip has no audio');
+    const spans = await this.engine.detectSilences(a.path, a.durationMs, noiseDb, minMs);
+    this.silences = spans.map(s => ({ startMs: Math.max(c.sourceInMs, s.startMs), endMs: Math.min(c.sourceOutMs, s.endMs) })).filter(s => s.endMs > s.startMs); return this.silences;
+  }
+  snapshot(): object {
+    return { version: 1, name: this.project.name, settings: this.project.settings, playheadMs: this.playheadMs, selectedClipId: this.selectedClipId, selectedTrackId: this.selectedTrackId, durationMs: projectDuration(this.project), assets: this.project.assets, tracks: this.project.tracks, clips: this.project.clips.map(c => ({ ...c, durationMs: duration(c) })), captions: this.project.captions, silences: this.silences, status: this.status, warnings: this.project.assets.filter(a => !existsSync(a.path)).map(a => `Missing asset: ${a.path}`) };
+  }
+}
