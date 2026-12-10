@@ -12,7 +12,7 @@ else for (const file of ['dist/splice-engine.exe', 'dist/kino.exe']) if (!exists
 copyFileSync('dist/splice-engine.exe', 'dist/splice.exe');
 // Keep thin LTO compatible with the cached Rune bitcode, and distribute the UI
 // crate across codegen units instead of the slow size-focused single unit.
-run('cargo', ['+1.99.1', 'rustc', '--locked', '--release', '--manifest-path', 'desktop/Cargo.toml', '--bin', 'splice-desktop', '--', '-C', 'opt-level=1', '-C', 'codegen-units=8']);
+run('cargo', ['+1.99.1', 'rustc', '--locked', '--release', '--manifest-path', 'desktop/Cargo.toml', '--bin', 'splice-desktop', '--', '-C', 'opt-level=0', '-C', 'codegen-units=8']);
 mkdirSync('dist', { recursive: true });
 copyFileSync(join(env.CARGO_TARGET_DIR, 'release', 'splice-desktop.exe'), resolve('dist/splice-desktop.exe'));
 copyFileSync(join(env.CARGO_TARGET_DIR, 'release', 'splice-desktop.exe'), resolve('dist/cheese-quesadilla.exe'));

@@ -50,8 +50,8 @@ relink is an undoable core edit with media-kind and source-range validation.
 Desktop exports report progress, reject concurrent requests, retain completion
 or error details and allow an explicit retry from the current timeline.
 
-The desktop build wrapper uses optimization level 1 and eight codegen units for
-the final UI crate, retaining thin LTO for the cached Rune bitcode. Dependencies
+The desktop build wrapper uses optimization level 0 and eight codegen units for
+the small UI crate, retaining thin LTO for the cached Rune bitcode. Dependencies
 keep their optimized release artifacts. Direct
 `cargo build --release` still uses the size-focused manifest profile.
 For changes confined to the Rust UI, `npm run build:desktop -- --desktop-only`

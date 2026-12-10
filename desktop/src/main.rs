@@ -56,7 +56,10 @@ fn button(
             icon
         }));
     }
-    if key != "undo" && key != "redo" {
+    if !matches!(
+        key.as_str(),
+        "undo" | "redo" | "start" | "step-back" | "step-next"
+    ) {
         face = face.child(label(title.clone()));
     }
     el().key(key)
@@ -527,7 +530,14 @@ fn header(s: &State) -> El {
         )
         .child(button("save", "Save", save))
         .child(button("save-as", "Save as…", save_as))
-        .child(primary("export", "Export ↗", export))
+        .child(
+            primary("export", "Export", export).disabled(
+                num(&s.timeline()["durationMs"]) <= 0.
+                    || arr(&s.data["jobs"])
+                        .iter()
+                        .any(|j| j["action"] == "export_video" && j["status"] == "running"),
+            ),
+        )
 }
 fn library(s: &State) -> El {
     let mut list = col().gap(8.).w_full();
@@ -681,7 +691,7 @@ fn viewer(s: &State) -> El {
             row()
                 .center()
                 .gap(12.)
-                .child(button("start", "|◀", |s, _| {
+                .child(button("start", "Start", |s, _| {
                     s.send(json!({"action":"seek","timeMs":0}))
                 }))
                 .child(primary(
@@ -689,14 +699,14 @@ fn viewer(s: &State) -> El {
                     if s.data["playing"] == true {
                         "Pause"
                     } else {
-                        "▶ Play"
+                        "Play"
                     },
                     |s, _| s.send(json!({"action":"play"})),
                 ))
-                .child(button("step-back", "<", |s, _| {
+                .child(button("step-back", "Previous frame", |s, _| {
                     s.send(json!({"action":"seek","timeMs":frame_time(s,-1.)}))
                 }))
-                .child(button("step-next", ">", |s, _| {
+                .child(button("step-next", "Next frame", |s, _| {
                     s.send(json!({"action":"seek","timeMs":frame_time(s,1.)}))
                 }))
                 .child(label(clock(at)))
@@ -777,7 +787,7 @@ fn volume_slider(s: &State, c: &Value) -> El {
                 .help("Drag to adjust volume from 0% to 200%.")
                 .child(el().absolute(0., 10.).w_full().h(4.).fill(color("#333333")))
                 .child(
-                    el().absolute((volume / 2. * 200.) as f32, 4.)
+                    el().absolute((volume / 2. * 216.) as f32, 4.)
                         .size(8., 16.)
                         .fill(color("#eeeeee")),
                 )
@@ -803,7 +813,12 @@ fn inspector(s: &State) -> El {
         let move_id = id.clone();
         let trim_in = id.clone();
         let trim_out = id.clone();
-        content=content.child(label(format!("CLIP  {id}"))).child(muted(format!("{} — {}",clock(num(&c["timelineStartMs"])),clock(num(&c["timelineStartMs"])+num(&c["durationMs"])))))
+        let title = arr(&s.timeline()["assets"])
+            .iter()
+            .find(|a| a["id"] == c["assetId"])
+            .map(|a| name(a["path"].as_str().unwrap_or("Clip")))
+            .unwrap_or_else(|| "Clip".into());
+        content=content.child(label(title)).child(muted(format!("{} — {}",clock(num(&c["timelineStartMs"])),clock(num(&c["timelineStartMs"])+num(&c["durationMs"])))))
  .child(property("speed","Speed",num(&c["speed"]),0.25,0.25,4.,"speed")).child(volume_slider(s,&c))
  .child(button("normalize",if c["normalizeLufs"]==true{"✓ Loudness normalized"}else{"Normalize loudness"},|s,_|{if let Some(c)=s.selected(){s.props(json!({"normalizeLufs":c["normalizeLufs"]!=true}));}}))
  .child(row().gap(6.).child(button("zoom-out","Zoom −",|s,_|{if let Some(c)=s.selected(){let mut z=c["zoom"].clone();z["scale"]=json!((num(&z["scale"])-0.1).max(1.));z["targetScale"]=z["scale"].clone();s.props(json!({"zoom":z}));}})).child(button("zoom-in","Zoom +",|s,_|{if let Some(c)=s.selected(){let mut z=c["zoom"].clone();z["scale"]=json!((num(&z["scale"])+0.1).min(8.));z["targetScale"]=z["scale"].clone();s.props(json!({"zoom":z}));}})))
@@ -1288,10 +1303,22 @@ fn timeline(s: &State) -> El {
         .child(button("timeline-plus", "+", |s, _| {
             s.zoom = (s.zoom * 1.4).min(10.)
         }))
-        .child(muted("Drag to move / trim · ruler to seek"));
+        .child(button("timeline-fit", "Fit", |s, _| {
+            s.zoom = (800. / ((num(&s.timeline()["durationMs"]) + 2000.).max(16000.) / 20.)) as f32;
+        }))
+        .child(button(
+            "snap",
+            if s.snap { "Snap on" } else { "Snap off" },
+            |s, _| s.snap = !s.snap,
+        ))
+        .child(button("delete", "Delete", |s, _| {
+            if let Some(c) = s.selected() {
+                s.edit(json!({"type":"DELETE_CLIP","clipId":c["id"]}));
+            }
+        }));
     if !arr(&t["lastAgentBatch"]).is_empty() {
         tools = tools
-            .child(button("accept-agent", "✓ Accept AI", |s, _| {
+            .child(button("accept-agent", "Accept AI", |s, _| {
                 s.edit(json!({"type":"ACCEPT_AGENT_BATCH"}))
             }))
             .child(button("reject-agent", "Undo AI batch", |s, _| {
@@ -1519,7 +1546,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
                 .center_y()
                 .child(muted(status))
                 .child(el().grow(1.))
-                .child(muted("SPLICE ENGINE  ·  MCP READY")),
+                .child(muted("KINO / LOCAL / MCP")),
         )
         .on_drop_files(|s: &mut State, paths, _| {
             for p in paths {
@@ -1650,6 +1677,23 @@ mod tests {
         assert_eq!(
             rt.state.sent.last().unwrap()["command"]["type"],
             "ACCEPT_AGENT_BATCH"
+        );
+    }
+    #[test]
+    fn timeline_mouse_tools_toggle_snap_fit_and_delete() {
+        let mut rt = runtime();
+        assert!(rt.state.snap);
+        click(&mut rt, "snap");
+        assert!(!rt.state.snap);
+        click(&mut rt, "snap");
+        assert!(rt.state.snap);
+        rt.state.zoom = 4.;
+        click(&mut rt, "timeline-fit");
+        assert!(rt.state.zoom < 4.);
+        click(&mut rt, "delete");
+        assert_eq!(
+            rt.state.sent.last().unwrap()["command"]["type"],
+            "DELETE_CLIP"
         );
     }
     #[test]
