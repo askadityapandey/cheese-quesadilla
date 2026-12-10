@@ -28,6 +28,7 @@ test('export blocked through allow; agent cannot approve itself; human y execute
   assert.equal(act('export_video', { outputPath: 'approved.mp4' }).ok, false); assert.equal(studio.modal, 'approval'); assert.equal(exports, 0);
   assert.equal(agent.act({ steps: [{ ref: '', action: 'press', args: ['y'] }] }).ok, false); assert.equal(exports, 0);
   assert.equal(agent.act({ steps: [{ ref: 'modal', action: 'press', args: ['y'] }] }).ok, false); assert.equal(exports, 0);
+  assert.equal(agent.act({ steps: [{ ref: 'approve-request', action: 'press', args: [] }] }).ok, false); assert.equal(exports, 0);
   app.press('y'); await controller.idle(); assert.equal(exports, 1); assert.equal(controller.jobs[0].status, 'complete'); assert.equal(studio.modal, '');
 });
 test('denied export and arbitrary UI key actions cannot change disk or accept a batch', () => {

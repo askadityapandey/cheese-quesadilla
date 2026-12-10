@@ -83,3 +83,18 @@ keys. The request was denied and the dirty-quit confirmation exited cleanly.
 encoder probing/fallback is implemented; actual media tests use software
 encoding. See [compatibility details](compatibility.md) for the Windows TCP
 adapter and the upstream compiler type-alias issue.
+
+## Mouse-first studio update
+
+The studio now exposes clickable toolbar/transport controls, a preview scrub
+bar, native Windows file choosers, dialog action buttons, and clip move/trim
+dragging with one undo entry per gesture. Empty projects retain their import
+guidance even after a blank preview frame has been decoded.
+
+- Default `node --test`: 49 passed, no failures or skips.
+- `npm run build -- --out dist/splice-mouse.exe`: stripped native build passed.
+- Native CLI/MCP regression tests and standalone render smoke passed using
+  `dist/splice-mouse.exe`.
+- Native studio rendered the new toolbar and Import dialog in a PTY.
+- The default `dist/splice.exe` was left intact because a user session has it
+  open. Launch the alternate executable to see the updated controls.

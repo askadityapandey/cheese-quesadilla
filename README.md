@@ -69,6 +69,22 @@ speed, zoom, B-roll, active captions, and a burned timestamp per sample.
 
 ## Studio controls
 
+You can edit with the mouse. The toolbar contains Import, Play/Pause, Split,
+Remove, Undo/Redo, Caption, Save, Export, and Help. Disabled buttons become
+available when the relevant clip or timeline position is selected.
+
+1. Click **Import → Browse files** to use the Windows file chooser. Pasting a
+   quoted file path also works.
+2. Click the ruler or preview scrub bar to seek. Click a clip to select it;
+   drag its body to move it, or drag its left/right edge to trim it. Each drag
+   commits one edit when released, so one Undo restores it.
+3. Click **Split** or **Remove**, then **Export → Choose output file → Export
+   video**. Caption, approval, help, and quit dialogs all have clickable actions.
+
+The timeline has clickable zoom, Fit, and Auto cut controls. Each lane has
+clickable **M** (mute) and **L** (lock) toggles. Toolbar hover hints explain the
+current action. Keyboard shortcuts remain available:
+
 | Key | Action |
 | --- | --- |
 | Space | Play/pause |
@@ -89,6 +105,12 @@ Click timeline clips to select, click/drag the ruler to seek, turn the wheel to
 zoom, and Shift+wheel to pan. Scroll the inspector to reach trim, zoom, overlay,
 and fade controls. Dialogs trap focus; Escape returns to editing. Unsaved quit
 requires confirmation.
+
+To build an alternate executable while an existing Windows instance is open:
+
+```sh
+npm run build -- --out dist/splice-mouse.exe
+```
 
 The preview uses small RGBA frames with safe-zone guides and live captions.
 Playback is driven by a monotonic clock, with persistent source frame streams

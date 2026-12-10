@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createTestApp } from 'tui';
+import { createTestApp, createImage } from 'tui';
 import { Session } from '../src/session.ts';
 import { Studio } from '../src/ui/app.ts';
 import { createClip, createProject } from '../src/schema.ts';
@@ -37,4 +37,47 @@ test('agent cannot review its own batch', () => {
 });
 test('repeated frame stepping stays aligned to the FPS grid', () => {
   const { app, s } = setup(); for (let i = 0; i < 30; i++) app.press('l'); assert.equal(s.playheadMs, 1000); for (let i = 0; i < 30; i++) app.press('h'); assert.equal(s.playheadMs, 0);
+});
+test('mouse toolbar and transport support split, remove, undo and playback', t => {
+  const { app, s, studio } = setup(); t.after(() => studio.playback.dispose());
+  const click = (label: string) => { const point = app.find(label); assert.ok(point, `Missing clickable ${label}`); app.click(point.x + 1, point.y); };
+  click('Split'); assert.equal(s.project.clips.length, 1, 'Split disabled at the clip start');
+  click('Next'); assert.equal(s.playheadMs, 33); click('Back'); assert.equal(s.playheadMs, 0);
+  const rect = studio.timelineView.rect!; app.click(rect.x + 16, rect.y + 1); click('Split'); assert.equal(s.project.clips.length, 2);
+  click('Remove'); assert.equal(s.project.clips.length, 1); click('Undo'); assert.equal(s.project.clips.length, 2);
+  click('Play'); assert.equal(studio.playback.playing, true); click('Pause'); assert.equal(studio.playback.playing, false);
+});
+test('mouse import uses the file chooser without requiring a typed path', async () => {
+  const { app, studio, s } = setup(); let imported = ''; let picks = 0;
+  studio.pickFile = async () => { picks++; return 'C:/Videos/my video.mp4'; }; s.import = async path => { imported = path; }; studio.warmAssets = async () => {};
+  const point = app.find('Import')!; app.click(point.x + 1, point.y); assert.equal(studio.modal, 'import');
+  const browse = app.find('Browse files')!; app.click(browse.x + 1, browse.y); await new Promise(done => setImmediate(done)); app.settle();
+  assert.equal(picks, 1); assert.equal(imported, 'C:/Videos/my video.mp4'); assert.equal(studio.modal, '');
+});
+test('caption, export, help and quit dialogs are usable through buttons', async () => {
+  const { app, studio, s } = setup();
+  const click = (label: string) => { const point = app.find(label); assert.ok(point, `Missing ${label}`); app.click(point.x + 1, point.y); };
+  click('Caption'); app.focus('caption-editor'); app.type('Mouse-friendly captions'); click('Save caption'); assert.equal(s.project.captions[0].text, 'Mouse-friendly captions');
+  click('Help'); click('Close help'); assert.equal(studio.modal, '');
+  let savedPath = ''; studio.pickFile = async () => 'C:/Videos/new-mouse-export-9876.mp4'; s.engine.exportTimeline = async (_p, path) => { savedPath = path; return path; };
+  click('Export'); click('Choose output file'); await new Promise(done => setImmediate(done)); app.settle(); click('Export video'); await new Promise(done => setImmediate(done)); assert.ok(savedPath.endsWith('new-mouse-export-9876.mp4')); click('Cancel');
+  let saved = 0, quit = 0; s.dirty = true; s.save = () => { saved++; }; studio.quit = () => { quit++; }; studio.runAction('quit'); app.settle(); click('Cancel'); assert.equal(quit, 0); studio.runAction('quit'); app.settle(); click('Save and quit'); assert.equal(saved, 1); assert.equal(quit, 1);
+});
+test('clip move and edge trimming commit once on mouse release', () => {
+  const { app, studio, s } = setup(), rect = studio.timelineView.rect!, x0 = rect.x + 6, y = rect.y + 5;
+  const mouse = (code: number, x: number, action: string) => app.input(`\x1b[<${code};${x + 1};${y + 1}${action}`);
+  const past = s.history.past.length;
+  mouse(0, x0 + 10, 'M'); mouse(32, x0 + 15, 'M'); assert.equal(s.project.clips[0].timelineStartMs, 0); assert.equal(s.history.past.length, past);
+  mouse(0, x0 + 15, 'm'); assert.equal(s.project.clips[0].timelineStartMs, 500); assert.equal(s.history.past.length, past + 1); app.press('u');
+  mouse(0, x0 + 39, 'M'); mouse(32, x0 + 34, 'M'); mouse(0, x0 + 34, 'm'); assert.equal(s.project.clips[0].sourceOutMs, 3500); app.press('u');
+  mouse(0, x0, 'M'); mouse(32, x0 + 5, 'M'); mouse(0, x0 + 5, 'm'); assert.equal(s.project.clips[0].sourceInMs, 500); assert.equal(s.project.clips[0].timelineStartMs, 500);
+});
+test('track mute and lock toggles respond to mouse clicks', () => {
+  const { app, studio, s } = setup(), rect = studio.timelineView.rect!;
+  app.click(rect.x + 1, rect.y + 6); assert.equal(s.project.tracks.find(t => t.id === 'V1')!.muted, true);
+  app.click(rect.x + 3, rect.y + 6); assert.equal(s.project.tracks.find(t => t.id === 'V1')!.locked, true);
+});
+test('empty project keeps its import guidance even after a blank preview frame', () => {
+  const { app, studio, s } = setup(); s.history = createHistory(createProject()); studio.image = createImage(new Uint8Array(160 * 90 * 4), 160, 90); app.frame.redraw(); app.settle();
+  const point = app.find('Choose your first video'); assert.ok(point); app.click(point.x + 1, point.y); assert.equal(studio.modal, 'import');
 });
