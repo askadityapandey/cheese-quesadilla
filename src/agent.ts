@@ -5,7 +5,7 @@ import { spliceAgentServer } from './agent-transport.ts';
 import type { AgentAction, AgentApp } from 'tui/agent';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import type { Studio } from './ui/app.ts';
+import type { Session } from './session.ts';
 import type { Clip, Caption } from './schema.ts';
 export interface ActionArgs {
   timeMs?: number; assetId?: string; trackId?: string; timelineStartMs?: number; sourceInMs?: number; sourceOutMs?: number; clipId?: string;
@@ -15,9 +15,17 @@ export interface ActionArgs {
 }
 const names = ['seek', 'add_clip', 'split_at', 'ripple_delete', 'trim_clip', 'set_clip_effects', 'detect_silences', 'apply_jump_cuts', 'upsert_caption', 'undo', 'redo', 'save_project', 'export_video', 'grab_frame', 'render_contact_sheet'];
 interface Job { id: number; action: string; status: string; result: string }
+export interface AgentHost {
+  session: Session;
+  playback: { seek: (timeMs: number) => void; requestFrame: () => Promise<void> };
+  pending: (() => void) | null;
+  drawAgent: ((frame: Frame) => void) | null;
+  requestApproval: (label: string, action: () => void) => void;
+  redraw: () => void;
+}
 export class AgentController {
-  studio: Studio; jobs: Job[] = []; pendingJobs: Promise<void>[] = [];
-  constructor(studio: Studio) { this.studio = studio; studio.drawAgent = frame => this.draw(frame); }
+  studio: AgentHost; jobs: Job[] = []; pendingJobs: Promise<void>[] = [];
+  constructor(studio: AgentHost) { this.studio = studio; studio.drawAgent = frame => this.draw(frame); }
   parse(args: readonly string[]): ActionArgs { if (args.length > 1) throw new Error('Pass one JSON object in args'); const parsed = JSON.parse(args[0] || '{}'); if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') throw new Error('Action arguments must be an object'); return parsed as ActionArgs; }
   allow(action: AgentAction): boolean {
     if (action.ref !== 'session' || !names.includes(action.action)) return false;
@@ -59,7 +67,7 @@ export class AgentController {
       else if (action === 'render_contact_sheet') { const from = ms(args.fromMs, 'fromMs'), to = ms(args.toMs, 'toMs'), path = resolve(string(args.outputPath, 'outputPath')), project = s.project; this.job(action, async () => s.engine.extractContactSheet(project, path, from, to, args.cols, args.count)); }
       else throw new Error('Unknown action');
       studio.redraw(); if (!['seek', 'export_video', 'grab_frame', 'render_contact_sheet', 'save_project', 'detect_silences', 'apply_jump_cuts'].includes(action)) studio.playback.requestFrame(); return '';
-    } catch (error) { s.history = history; s.dirty = JSON.stringify(s.project) !== s.savedJson; studio.redraw(); return String(error); }
+    } catch (error) { s.history = history; s.dirty = s.contentJson !== s.savedJson; studio.redraw(); return String(error); }
   }
   draw(frame: Frame): void {
     const actions: Record<string, (args: readonly string[]) => string> = {};

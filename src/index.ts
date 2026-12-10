@@ -6,6 +6,7 @@ import { FfmpegRenderEngine } from './media/engine.ts';
 import { runStudio } from './ui/app.ts';
 import { AgentController } from './agent.ts';
 import { spliceAgentServer } from './agent-transport.ts';
+import { runDesktopBackend } from './desktop.ts';
 const help = `SPLICE — local-first terminal video editor
 Usage: splice <command> <project.splice.json> [options]
   inspect, import <media|srt> [--track V1|V2|A1|T1], split --at <ms>,
@@ -23,6 +24,7 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (!args.length || args.includes('--help')) { console.log(help); return; }
   if (args[0] === 'mcp') { spliceAgentServer(() => false).serve(); return; }
+  if (args[0] === '--desktop-backend') { runDesktopBackend(args[1] || 'project.splice.json'); return; }
   const option = (name: string, fallback = ''): string => { const i = args.indexOf(name); if (i < 0) return fallback; if (i + 1 >= args.length) throw new Error(`Missing value for ${name}`); return args[i + 1]; };
   const number = (name: string, fallback = 0): number => { const n = Number(option(name, String(fallback))); if (!Number.isFinite(n)) throw new Error(`Invalid ${name}`); return n; };
   const required = (name: string): string => { const v = option(name); if (!v) throw new Error(`Required ${name}`); return v; };

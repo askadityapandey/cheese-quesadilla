@@ -1,0 +1,24 @@
+[package]
+name = "splice-desktop"
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "8cb8f3c5e18e306a6832d56c8c88eedaedb1a1f5", default-features = false, features = ["embedded-fonts", "png", "tooling", "native-file-dialog", "accessibility", "wayland-csd-frame"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "8cb8f3c5e18e306a6832d56c8c88eedaedb1a1f5" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "8cb8f3c5e18e306a6832d56c8c88eedaedb1a1f5" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "8cb8f3c5e18e306a6832d56c8c88eedaedb1a1f5" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "8cb8f3c5e18e306a6832d56c8c88eedaedb1a1f5" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "8cb8f3c5e18e306a6832d56c8c88eedaedb1a1f5" }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = true
+codegen-units = 1

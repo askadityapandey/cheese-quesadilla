@@ -7,17 +7,19 @@ import { createHistory, dispatch } from './state.ts';
 import type { Command, History } from './state.ts';
 import { FfmpegRenderEngine } from './media/engine.ts';
 import type { RenderEngine } from './media/engine.ts';
+// Derived preview data is not an edit and must not make Undo leave a project dirty.
+export function projectFingerprint(p: Project): string { return JSON.stringify({ ...p, assets: p.assets.map(a => ({ id: a.id, path: a.path, kind: a.kind, durationMs: a.durationMs, width: a.width, height: a.height, fps: a.fps, hasAudio: a.hasAudio })) }); }
 export class Session {
   path: string; history: History; engine: RenderEngine; playheadMs = 0; selectedClipId = ''; selectedTrackId = 'V1'; silences: Span[] = []; status = 'Ready'; dirty = false; savedJson = ''; defaultOrigin: 'human' | 'agent' = 'human';
   constructor(path: string, engine?: RenderEngine) {
     this.path = resolve(path); this.engine = engine || new FfmpegRenderEngine(path);
     this.history = createHistory(existsSync(path) ? validateProject(JSON.parse(readFileSync(path, 'utf8'))) : createProject(basename(path, '.splice.json')));
-    this.savedJson = JSON.stringify(this.history.project);
+    this.savedJson = this.contentJson;
     const journal = join(this.engine.cacheDir, 'history.json');
     if (existsSync(journal)) {
       try {
         const data = JSON.parse(readFileSync(journal, 'utf8')) as { projectJson: string; history: History; playheadMs: number };
-        if (data.projectJson === this.savedJson) {
+        if (data.projectJson === this.savedJson || projectFingerprint(validateProject(JSON.parse(data.projectJson))) === this.savedJson) {
           for (const p of [...data.history.past, ...data.history.future]) validateProject(p);
           if (data.history.agentBaseline) validateProject(data.history.agentBaseline);
           this.history = { ...createHistory(this.history.project), past: data.history.past.slice(-200), future: data.history.future.slice(0, 200), lastAgentBatch: data.history.lastAgentBatch || [], agentBaseline: data.history.agentBaseline || null, humanSinceAgent: data.history.humanSinceAgent || [], commands: data.history.commands || [] };
@@ -28,8 +30,9 @@ export class Session {
     this.selectedClipId = this.project.clips[0]?.id || '';
   }
   get project(): Project { return this.history.project; }
+  get contentJson(): string { return projectFingerprint(this.project); }
   onChange = () => {};
-  edit(cmd: Command): void { this.history = dispatch(this.history, { ...cmd, origin: cmd.origin || this.defaultOrigin }); this.dirty = JSON.stringify(this.project) !== this.savedJson; if (!this.project.clips.some(c => c.id === this.selectedClipId)) this.selectedClipId = this.project.clips[0]?.id || ''; this.onChange(); }
+  edit(cmd: Command): void { this.history = dispatch(this.history, { ...cmd, origin: cmd.origin || this.defaultOrigin }); this.dirty = this.contentJson !== this.savedJson; if (!this.project.clips.some(c => c.id === this.selectedClipId)) this.selectedClipId = this.project.clips[0]?.id || ''; this.onChange(); }
   seek(timeMs: number): void { if (!Number.isFinite(timeMs)) throw new Error('Invalid seek time'); this.playheadMs = Math.round(Math.max(0, Math.min(projectDuration(this.project), timeMs))); }
   save(path = this.path): void {
     const target = resolve(path), temp = target + '.splice-writing'; mkdirSync(dirname(target), { recursive: true });
@@ -39,9 +42,9 @@ export class Session {
       if (this.engine instanceof FfmpegRenderEngine) this.engine = new FfmpegRenderEngine(target, this.engine.cacheOverride);
     }
     writeFileSync(temp, JSON.stringify(this.project, null, 2) + '\n'); renameSync(temp, target); this.path = target;
-    this.savedJson = JSON.stringify(this.project); this.dirty = false;
+    this.savedJson = this.contentJson; this.dirty = false;
     mkdirSync(this.engine.cacheDir, { recursive: true }); const journal = join(this.engine.cacheDir, 'history.json');
-    writeFileSync(journal + '.tmp', JSON.stringify({ projectJson: this.savedJson, history: this.history, playheadMs: this.playheadMs })); renameSync(journal + '.tmp', journal);
+    writeFileSync(journal + '.tmp', JSON.stringify({ projectJson: JSON.stringify(this.project), history: this.history, playheadMs: this.playheadMs })); renameSync(journal + '.tmp', journal);
   }
   async import(path: string, track?: string): Promise<void> {
     const full = resolve(path);

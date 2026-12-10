@@ -1,8 +1,53 @@
 # SPLICE
 
-A local-first, four-track terminal video editor with undoable edits, FFmpeg
-rendering, headless commands, and live MCP access for coding agents. The only
-npm dependency is `tui@0.4.1`.
+A local-first, four-track video editor with a native Rune desktop frontend,
+undoable edits, FFmpeg rendering, headless commands, and live MCP access for
+coding agents. The original terminal frontend remains available. The only npm
+dependency is `tui@0.4.1`; the desktop frontend uses Rust and Rune.
+
+## Native desktop studio (Windows)
+
+Run `dist/splice-desktop.exe` by double-clicking it, or in PowerShell:
+
+```powershell
+.\dist\splice-desktop.exe --project .\project.splice.json
+```
+
+Keep `splice-engine.exe` beside `splice-desktop.exe`. FFmpeg/ffprobe must be on
+`PATH`; ffplay provides preview audio. Node and Rust are not needed to run the
+packaged pair. Projects use the same JSON format as the CLI and terminal app.
+
+Click **Import** or drop files into the window. Click media-library entries to
+place another instance at the playhead. Click the timeline ruler to seek, drag
+clips to move, and drag their edge handles to trim. The inspector exposes clip
+effects, track changes and silence detection. **Add caption** opens a text and
+timing editor; click an existing caption to edit it. **Export** opens a native
+save dialog followed by a choice of 16:9 or 9:16 framing.
+
+Space plays/pauses, arrows step frames, `s` splits, `c` adds a caption, Delete
+lifts a selected clip, Ctrl+S saves, and Ctrl+Z/Ctrl+Shift+Z undo/redo. Agent
+changes carry `[AI]` markers; use the review buttons or `y`/`U` to accept/reject
+the batch. MCP connects to the desktop's existing session and uses its human
+approval dialog for export and overwrite-save requests.
+
+To build the desktop pair, install Rust 1.99.1 with the MSVC toolchain, Visual
+Studio C++ Build Tools and Windows SDK, and the scriptc setup described below:
+
+```powershell
+rustup toolchain install 1.99.1 --profile minimal
+npm ci
+node --test
+npm run build:desktop
+```
+
+Rune is pre-release and pinned, together with its patched dependencies, to
+revision `8cb8f3c5`. The build wrapper places Cargo output in
+`%LOCALAPPDATA%/splice-desktop-build`, outside OneDrive, and uses one compiler
+job to fit machines with limited RAM. `CARGO_TARGET_DIR` and `CARGO_BUILD_JOBS`
+override those choices. Set `CARGO_TARGET_DIR` when invoking Cargo directly.
+`cargo +1.99.1 test --manifest-path desktop/Cargo.toml` runs the graphical
+input tests; `--snap preview.png --scene demo --size 1440x900 --settle`
+on the desktop executable renders its demo scene without opening a window.
 
 ## Run and build
 

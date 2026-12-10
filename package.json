@@ -8,7 +8,8 @@
     "start": "node src/index.ts",
     "test": "node --test test/*.test.ts",
     "coverage:native": "node tools/build.ts --coverage-only",
-    "build": "node tools/build.ts"
+    "build": "node tools/build.ts",
+    "build:desktop": "node tools/build-desktop.ts"
   },
   "dependencies": { "tui": "0.4.1" }
 }

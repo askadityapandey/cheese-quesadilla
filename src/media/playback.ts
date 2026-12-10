@@ -7,7 +7,8 @@ export class Playback {
   session: Session; playing = false; anchor = 0; startMs = 0; timer: ReturnType<typeof setInterval> | null = null; audio: ChildProcess[] = []; audioKey = ''; generation = 0; busy = false;
   onFrame: (pixels: Uint8Array, width: number, height: number) => void; onChange: () => void;
   streams = new Map<string, { pixels: Uint8Array | null; stop: () => void }>();
-  constructor(session: Session, onFrame: (pixels: Uint8Array, width: number, height: number) => void, onChange: () => void) { this.session = session; this.onFrame = onFrame; this.onChange = onChange; }
+  previewScale: number;
+  constructor(session: Session, onFrame: (pixels: Uint8Array, width: number, height: number) => void, onChange: () => void, previewScale = 1) { this.session = session; this.onFrame = onFrame; this.onChange = onChange; this.previewScale = previewScale; }
   toggle(): void { if (this.playing) this.pause(); else this.play(); }
   play(): void { if (this.playing) return; if (this.session.playheadMs >= projectDuration(this.session.project)) this.session.seek(0); this.playing = true; this.anchor = performance.now(); this.startMs = this.session.playheadMs; this.timer = setInterval(() => { this.session.seek(this.startMs + performance.now() - this.anchor); this.syncAudio(); this.requestFrame(); this.onChange(); if (this.session.playheadMs >= projectDuration(this.session.project)) this.pause(); }, 50); this.syncAudio(); }
   pause(): void { this.playing = false; if (this.timer) clearInterval(this.timer); this.timer = null; this.stopAudio(); for (const stream of this.streams.values()) stream.stop(); this.streams.clear(); this.onChange(); }
@@ -25,7 +26,7 @@ export class Playback {
   async requestFrame(): Promise<void> {
     if (this.busy) return; this.busy = true; const generation = this.generation, time = this.session.playheadMs, s = this.session;
     try {
-      const outputW = s.project.settings.aspect === '9:16' ? 90 : 160, outputH = s.project.settings.aspect === '9:16' ? 160 : 90;
+      const outputW = (s.project.settings.aspect === '9:16' ? 90 : 160) * this.previewScale, outputH = (s.project.settings.aspect === '9:16' ? 160 : 90) * this.previewScale;
       const pixels = new Uint8Array(outputW * outputH * 4); for (let i = 3; i < pixels.length; i += 4) pixels[i] = 255;
       const clips = s.project.clips.filter(c => c.trackId !== 'A1' && c.timelineStartMs <= time && endOf(c) > time && !s.project.tracks.find(t => t.id === c.trackId)!.muted).sort((a, b) => (a.trackId === 'V2' ? 1 : 0) - (b.trackId === 'V2' ? 1 : 0));
       for (const [id, stream] of this.streams) if (!clips.some(c => c.id === id)) { stream.stop(); this.streams.delete(id); }
