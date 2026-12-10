@@ -46,13 +46,13 @@ export class Studio {
   approve(): void { const action = this.pending; this.closeModal(); if (action) this.safe(action); }
   requestApproval(label: string, action: () => void): void { if (this.pending) throw new Error('Another request awaits approval'); this.pendingLabel = label; this.pending = action; this.modal = 'approval'; this.redraw(); }
   saveCaption(value: string): void { this.safe(() => { const s = this.session, c = s.project.captions.find(c => c.startMs <= s.playheadMs && c.endMs > s.playheadMs); if (c) s.edit({ type: 'UPDATE_CAPTION', id: c.id, props: { text: value } }); else { let n = 1; while (s.project.captions.some(c => c.id === `cap_${n}`)) n++; s.edit({ type: 'ADD_CAPTION', caption: { id: `cap_${n}`, startMs: s.playheadMs, endMs: s.playheadMs + 2000, text: value, style: 'bold-box', position: 'bottom' } }); } this.closeModal(); }); }
-  exportPlan(): string { try { return 'ffmpeg ' + compileTimeline(this.session.project, join(this.session.engine.cacheDir, 'captions.ass'), { aspect: this.aspect }).args.map(a => JSON.stringify(a)).join(' ') + ' -c:v libx264 -preset veryfast -crf 20 -c:a aac ' + JSON.stringify(this.input); } catch (error) { return String(error); } }
+  exportPlan(): string { try { if (this.session.engine.name === 'kino') return `splice export ${JSON.stringify(this.session.path)} -o ${JSON.stringify(this.input)} --aspect ${this.aspect} --json`; return 'ffmpeg ' + compileTimeline(this.session.project, join(this.session.engine.cacheDir, 'captions.ass'), { aspect: this.aspect }).args.map(a => JSON.stringify(a)).join(' ') + ' -c:v libx264 -preset veryfast -crf 20 -c:a aac ' + JSON.stringify(this.input); } catch (error) { return String(error); } }
   export(path: string): void { const run = () => this.job(async () => { await this.session.engine.exportTimeline(this.session.project, resolve(path), { aspect: this.aspect, preset: this.preset, overwrite: existsSync(path), onProgress: p => { this.session.status = `${p.percent.toFixed(1)}% · ${p.speed.toFixed(1)}x · ETA ${Math.ceil(p.etaSeconds)}s`; this.redraw(); } }); }); if (existsSync(path)) this.requestApproval(`Overwrite ${resolve(path)}?`, run); else run(); }
   async warmAssets(): Promise<void> {
     for (const asset of [...this.session.project.assets]) {
       try {
         let proxyPath = asset.proxyPath, peaks = asset.peaks;
-        if (asset.kind === 'video' && !proxyPath) proxyPath = await this.session.engine.buildProxy(asset.path, asset.durationMs, p => { this.session.status = `Proxy ${(p * 100).toFixed(0)}%`; this.redraw(); });
+        if (asset.kind === 'video' && !proxyPath && !this.session.engine.compositedPreview) proxyPath = await this.session.engine.buildProxy(asset.path, asset.durationMs, p => { this.session.status = `Proxy ${(p * 100).toFixed(0)}%`; this.redraw(); });
         if (asset.hasAudio && !peaks) peaks = await this.session.engine.extractWaveform(asset.path);
         this.session.history = { ...this.session.history, project: { ...this.session.project, assets: this.session.project.assets.map(a => a.id === asset.id ? { ...a, proxyPath, peaks } : a) } }; this.redraw();
       } catch (error) { this.session.status = String(error); }
@@ -112,5 +112,5 @@ export class Studio {
   options(): AppOptions { return { view: frame => this.view(frame), keys: key => this.handleKey(key), mouse: true, theme, colors: 'truecolor', onSignal: async () => this.playback.dispose() }; }
 }
 export async function runStudio(session: Session, setupAgent?: (studio: Studio) => AppAgent & { close?: () => void }): Promise<void> {
-  const studio = new Studio(session), agent = setupAgent ? setupAgent(studio) : undefined, app = runApp({ ...studio.options(), agent }); studio.quit = app.stop; studio.job(() => studio.warmAssets()); const code = await app.done(); studio.playback.dispose(); agent?.close?.(); process.exitCode = code;
+  const studio = new Studio(session), agent = setupAgent ? setupAgent(studio) : undefined, app = runApp({ ...studio.options(), agent }); studio.quit = app.stop; studio.job(() => studio.warmAssets()); const code = await app.done(); studio.playback.dispose(); await session.engine.dispose?.(); agent?.close?.(); process.exitCode = code;
 }

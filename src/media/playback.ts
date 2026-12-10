@@ -20,13 +20,19 @@ export class Playback {
     for (const c of clips) {
       const a = s.project.assets.find(a => a.id === c.assetId)!, sourceMs = c.sourceInMs + (s.playheadMs - c.timelineStartMs) * c.speed;
       let speed = c.speed; const filters: string[] = []; while (speed < .5) { filters.push('atempo=0.5'); speed *= 2; } while (speed > 2) { filters.push('atempo=2'); speed /= 2; } filters.push(`atempo=${speed}`, `volume=${c.volume}`);
+      if (c.normalizeLufs) filters.splice(filters.length - 1, 0, `loudnorm=I=${s.project.settings.loudnessTargetLufs}:TP=-1.5:LRA=11`);
       const child = spawn('ffplay', ['-nodisp', '-autoexit', '-loglevel', 'quiet', '-ss', String(sourceMs / 1000), '-t', String((c.sourceOutMs - sourceMs) / 1000), '-af', filters.join(','), resolve(dirname(s.path), a.path)], { windowsHide: true, stdio: 'ignore' }); child.on('error', () => {}); this.audio.push(child);
     }
   }
   async requestFrame(): Promise<void> {
-    if (this.busy) return; this.busy = true; const generation = this.generation, time = this.session.playheadMs, s = this.session;
+    if (this.busy) return; this.busy = true; const generation = this.generation, time = this.session.playheadMs, s = this.session, project = s.project;
     try {
       const outputW = (s.project.settings.aspect === '9:16' ? 90 : 160) * this.previewScale, outputH = (s.project.settings.aspect === '9:16' ? 160 : 90) * this.previewScale;
+      if (s.engine.renderProjectFrame) {
+        const pixels = await s.engine.renderProjectFrame(project, time, outputW, outputH);
+        if (generation === this.generation && project === s.project) this.onFrame(pixels, outputW, outputH);
+        return;
+      }
       const pixels = new Uint8Array(outputW * outputH * 4); for (let i = 3; i < pixels.length; i += 4) pixels[i] = 255;
       const clips = s.project.clips.filter(c => c.trackId !== 'A1' && c.timelineStartMs <= time && endOf(c) > time && !s.project.tracks.find(t => t.id === c.trackId)!.muted).sort((a, b) => (a.trackId === 'V2' ? 1 : 0) - (b.trackId === 'V2' ? 1 : 0));
       for (const [id, stream] of this.streams) if (!clips.some(c => c.id === id)) { stream.stop(); this.streams.delete(id); }
@@ -45,7 +51,7 @@ export class Playback {
         }
       }
       if (generation === this.generation) this.onFrame(pixels, outputW, outputH);
-    } catch (error) { s.status = String(error); } finally { this.busy = false; if (generation !== this.generation) this.requestFrame(); }
+    } catch (error) { s.status = String(error); this.onChange(); } finally { this.busy = false; if (generation !== this.generation || project !== s.project) this.requestFrame(); }
   }
   dispose(): void { this.generation++; this.pause(); }
 }

@@ -384,7 +384,11 @@ fn viewer(s: &State) -> El {
         );
     }
     let at = num(&t["playheadMs"]);
-    for c in arr(&t["captions"]) {
+    for c in if s.data["compositedPreview"] == true {
+        vec![]
+    } else {
+        arr(&t["captions"])
+    } {
         if num(&c["startMs"]) <= at
             && num(&c["endMs"]) > at
             && !arr(&t["tracks"])

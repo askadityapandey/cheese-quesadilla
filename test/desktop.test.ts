@@ -64,7 +64,12 @@ test('persistent desktop JSONL process edits, reports invalid input and closes c
     await wait(() => messages.some(m => m.id === 3 && m.ok));
     await wait(() => messages.some(m => m.type === 'frame' && Buffer.from(m.rgba, 'base64').some((n, i) => i % 4 !== 3 && n !== 0)));
     const frame = messages.findLast(m => m.type === 'frame'); assert.equal(frame.width, 480); assert.equal(frame.height, 270); assert.equal(Buffer.from(frame.rgba, 'base64').length, 480 * 270 * 4);
-    child.stdin.write(JSON.stringify({ id: 4, action: 'close' }) + '\n');
+    const output = join(dir, 'desktop-export.mp4');
+    child.stdin.write(JSON.stringify({ id: 4, action: 'export', path: output, args: { aspect: '16:9', preset: 'software' } }) + '\n');
+    await wait(() => messages.some(m => m.jobs?.some((j: any) => j.action === 'export_video' && j.status !== 'running')));
+    const exported = messages.findLast(m => m.jobs?.some((j: any) => j.action === 'export_video' && j.status !== 'running'));
+    assert.equal(exported.engine, 'kino'); assert.equal(exported.compositedPreview, true); assert.equal(exported.jobs[0].status, 'complete', exported.jobs[0].result); assert.ok(readFileSync(output).length > 1000);
+    child.stdin.write(JSON.stringify({ id: 5, action: 'close' }) + '\n');
     const code = await new Promise(r => child.once('exit', r)); assert.equal(code, 0);
   } finally { child.kill(); rmSync(dir, { recursive: true, force: true }); media.cleanup(); }
 });

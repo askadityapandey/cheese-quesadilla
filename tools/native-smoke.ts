@@ -7,6 +7,7 @@ const f = await fixture();
 try {
   const binary = resolve(process.argv[2] || (process.platform === 'win32' ? 'dist/splice.exe' : 'dist/splice'));
   const portable = join(f.dir, process.platform === 'win32' ? 'splice.exe' : 'splice'); copyFileSync(binary, portable);
+  const kino = process.platform === 'win32' ? 'kino.exe' : 'kino'; copyFileSync(resolve('dist', kino), join(f.dir, kino));
   const call = (...args: string[]) => {
     const result = spawnSync(portable, args, { cwd: f.dir, encoding: 'utf8', windowsHide: true });
     assert.equal(result.status, 0, result.stderr + result.stdout); return result.stdout;

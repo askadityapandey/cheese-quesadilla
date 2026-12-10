@@ -1,7 +1,7 @@
 # SPLICE
 
 A local-first, four-track video editor with a native Rune desktop frontend,
-undoable edits, FFmpeg rendering, headless commands, and live MCP access for
+undoable edits, Kino GPU rendering, headless commands, and live MCP access for
 coding agents. The original terminal frontend remains available. The only npm
 dependency is `tui@0.4.1`; the desktop frontend uses Rust and Rune.
 
@@ -13,9 +13,9 @@ Run `dist/splice-desktop.exe` by double-clicking it, or in PowerShell:
 .\dist\splice-desktop.exe --project .\project.splice.json
 ```
 
-Keep `splice-engine.exe` beside `splice-desktop.exe`. FFmpeg/ffprobe must be on
+Keep `splice-engine.exe` and `kino.exe` beside `splice-desktop.exe`. FFmpeg/ffprobe must be on
 `PATH`; ffplay provides preview audio. Node and Rust are not needed to run the
-packaged pair. Projects use the same JSON format as the CLI and terminal app.
+packaged application. Projects use the same JSON format as the CLI and terminal app.
 
 Click **Import** or drop files into the window. Click media-library entries to
 place another instance at the playhead. Click the timeline ruler to seek, drag
@@ -30,12 +30,13 @@ changes carry `[AI]` markers; use the review buttons or `y`/`U` to accept/reject
 the batch. MCP connects to the desktop's existing session and uses its human
 approval dialog for export and overwrite-save requests.
 
-To build the desktop pair, install Rust 1.99.1 with the MSVC toolchain, Visual
+To build the desktop application, install Rust 1.99.1 with the MSVC toolchain, Visual
 Studio C++ Build Tools and Windows SDK, and the scriptc setup described below:
 
 ```powershell
 rustup toolchain install 1.99.1 --profile minimal
 npm ci
+npm run build:kino
 node --test
 npm run build:desktop
 ```
@@ -45,9 +46,39 @@ revision `8cb8f3c5`. The build wrapper places Cargo output in
 `%LOCALAPPDATA%/splice-desktop-build`, outside OneDrive, and uses one compiler
 job to fit machines with limited RAM. `CARGO_TARGET_DIR` and `CARGO_BUILD_JOBS`
 override those choices. Set `CARGO_TARGET_DIR` when invoking Cargo directly.
-`cargo +1.99.1 test --manifest-path desktop/Cargo.toml` runs the graphical
+`npm run test:desktop` runs the graphical
 input tests; `--snap preview.png --scene demo --size 1440x900 --settle`
 on the desktop executable renders its demo scene without opening a window.
+
+## Kino rendering
+
+Kino is the default compositor for the desktop, terminal, CLI exports, and MCP
+vision actions. Full-timeline RGBA preview frames and exports share Kino's GPU
+composition and caption renderer. The UI does not redraw captions over these
+frames. Preview uses its own persistent `kino serve` process so export and
+contact-sheet jobs can run independently of playback.
+
+The SPLICE project schema, reducer, undo/redo, AI review and approval rules stay
+unchanged. The adapter translates clips, cover crops, zoom anchors, overlays,
+fades, caption styles and visual mute into Kino's internal timeline. Cached
+FFmpeg audio preparation retains pitch-preserving speed changes and per-clip
+normalization; Kino mixes those audio layers and encodes/muxes the final MP4.
+ffplay remains the preview audio output. FFmpeg also supplies probe, waveform,
+silence detection and codec services through `RenderEngine`.
+
+The vendored Kino source is pinned to `askpext/kino` commit `6fa71c5` with small
+[compatibility additions](vendor/kino/SPLICE-PATCHES.md). Its MIT and font OFL
+licenses are retained. The upstream repository is not modified. Kino builds go
+to `%LOCALAPPDATA%/splice-kino-build`; `SPLICE_KINO_TARGET` overrides the build
+location and `SPLICE_KINO` can point to another compatible binary at runtime.
+Render/audio/chunk caches default to OS temp under `splice-cache/<projectHash>`.
+`--cache-dir` still provides an explicit override.
+
+Missing or failed Kino processes report an error; rendering never silently
+switches engines. For an explicit legacy comparison, set
+`SPLICE_RENDER_ENGINE=ffmpeg`. Normal builds and launches use Kino.
+Library callers should await `session.engine.dispose?.()` when their session
+ends; desktop, terminal and CLI entry points manage their workers automatically.
 
 ## Run and build
 
@@ -57,6 +88,7 @@ need Node or `node_modules`.
 
 ```sh
 npm ci
+npm run build:kino
 node --test
 npm run build
 ```
@@ -65,7 +97,7 @@ Install `scriptc@0.5.2` separately and a linker (Zig 0.16.0 on this Windows
 workspace). The build wrapper finds the local compiler/Zig installed during
 setup, or uses `scriptc` on `PATH`; `SPLICE_SCRIPTC` can specify a compiler
 executable. It runs native coverage with `--fail-on blockers`, then
-`scriptc build --strip`. Output: `dist/splice.exe` on Windows, `dist/splice`
+`scriptc build --strip`, and builds the companion Kino binary. Output: `dist/splice.exe` on Windows, `dist/splice`
 elsewhere. Native coverage reports checked conversions at JSON boundaries;
 the build is not a strict zero-diagnostic build.
 

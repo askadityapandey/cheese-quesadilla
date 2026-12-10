@@ -1,0 +1,29 @@
+# SPLICE compatibility additions
+
+Upstream: https://github.com/askpext/kino
+Pinned commit: 6fa71c5d2c7ddd719550bcb4cb429255494265b3 (Kino 0.2.0).
+MIT license and bundled font's OFL license are retained. No upstream repository
+is modified by this checkout.
+
+Optional backward-compatible IR fields preserve existing SPLICE project behavior:
+
+- `clips[].viewport`: normalized width/height, anchorX/anchorY. A fixed rectangle
+  receives a GPU cover crop and anchored animated zoom through UV coordinates.
+  Existing Kino clips without this field retain aspect-fit transforms.
+- `clips[].durationMs`: allows SPLICE's round-to-nearest duration rather than
+  changing edit boundaries to Kino's ceil. Validated to differ by at most 1 ms.
+- `clips[].fadeOutMs`: outgoing opacity ramp, included in evaluated plan hashes.
+- Fractional canvas frame rates (such as 29.97) are retained in frame clocks,
+  VFR decoding and H.264 timing rather than truncating existing project settings.
+- `captions[].style = "accent-highlight"`: the existing uniform accent style.
+- `audio.normalizeMix = false`: retain per-clip opt-in loudness normalization;
+  use SPLICE's existing final limiter instead of normalizing the entire mix.
+- FFmpeg/FFprobe children use CREATE_NO_WINDOW on Windows for desktop operation.
+- Final render intermediates stay in the selected cache, including when the
+  output directory is synced. Same-volume publication is a rename; cross-volume
+  publication copies the verified final MP4 to the requested destination.
+
+SPLICE prepares cached, pitch-preserving audio trims through the RenderEngine
+codec utility boundary and sends them as audio layers to Kino. Project files
+remain unchanged. Preview and export share the same translated Kino timeline,
+GPU compositor and caption renderer. Native upstream entry points remain usable.

@@ -22,7 +22,7 @@ export class DesktopSession implements AgentHost {
   }
   redraw = (): void => {
     if (this.closed) return; this.refresh();
-    this.output({ type: 'state', timeline: this.session.snapshot(), path: this.session.path, dirty: this.session.dirty, playing: this.playback.playing, canUndo: !!this.session.history.past.length, canRedo: !!this.session.history.future.length, jobs: this.controller.jobs, approval: this.pending ? { id: this.approvalId, label: this.pendingLabel } : null });
+    this.output({ type: 'state', timeline: this.session.snapshot(), engine: this.session.engine.name, compositedPreview: !!this.session.engine.compositedPreview, path: this.session.path, dirty: this.session.dirty, playing: this.playback.playing, canUndo: !!this.session.history.past.length, canRedo: !!this.session.history.future.length, jobs: this.controller.jobs, approval: this.pending ? { id: this.approvalId, label: this.pendingLabel } : null });
   };
   requestApproval(label: string, action: () => void): void {
     if (this.pending) throw new Error('Another request awaits approval');
@@ -33,12 +33,12 @@ export class DesktopSession implements AgentHost {
       if (this.closed) return;
       try {
         let proxyPath = asset.proxyPath, peaks = asset.peaks;
-        if (asset.kind === 'video' && !proxyPath) proxyPath = await this.session.engine.buildProxy(asset.path, asset.durationMs, ratio => { this.session.status = `Preparing preview ${Math.round(ratio * 100)}%`; this.redraw(); });
+        if (asset.kind === 'video' && !proxyPath && !this.session.engine.compositedPreview) proxyPath = await this.session.engine.buildProxy(asset.path, asset.durationMs, ratio => { this.session.status = `Preparing preview ${Math.round(ratio * 100)}%`; this.redraw(); });
         if (asset.hasAudio && !peaks) peaks = await this.session.engine.extractWaveform(asset.path);
         this.session.history = { ...this.session.history, project: { ...this.session.project, assets: this.session.project.assets.map(a => a.id === asset.id ? { ...a, proxyPath, peaks } : a) } };
       } catch (error) { this.session.status = String(error); }
     }
-    this.session.status = 'Ready'; this.redraw(); await this.playback.requestFrame();
+    this.session.status = this.session.engine.name === 'kino' ? 'Kino GPU ready' : 'Ready'; this.redraw(); await this.playback.requestFrame();
   }
   async request(request: Request): Promise<void> {
     try {
@@ -60,7 +60,7 @@ export class DesktopSession implements AgentHost {
         if (!request.path) throw new Error('Missing output path'); const path = resolve(request.path), project = s.project;
         this.controller.job('export_video', async () => s.engine.exportTimeline(project, path, { aspect: request.args?.aspect, preset: request.args?.preset, overwrite: request.overwrite, onProgress: p => { s.status = `Export ${p.percent.toFixed(1)}% · ${p.speed.toFixed(1)}x · ETA ${Math.ceil(p.etaSeconds)}s`; this.redraw(); } }));
       }
-      else if (action === 'close') { this.dispose(); this.output({ type: 'response', id: request.id, ok: true }); return; }
+      else if (action === 'close') { this.dispose(); await s.engine.dispose?.(); this.output({ type: 'response', id: request.id, ok: true }); return; }
       else throw new Error(`Unknown desktop action: ${action}`);
       this.redraw(); this.output({ type: 'response', id: request.id, ok: true });
     } catch (error) { this.session.status = String(error); this.redraw(); this.output({ type: 'response', id: request.id, ok: false, error: String(error) }); }
@@ -73,7 +73,7 @@ export function runDesktopBackend(path: string): void {
   const app = createTestApp({ columns: 1, rows: 1, view: frame => desktop.controller.draw(frame) });
   desktop.refresh = () => { app.frame.redraw(); app.settle(); };
   const server = desktop.controller.server(); server.listen(app);
-  desktop.redraw(); desktop.warm().catch(error => { desktop.session.status = String(error); desktop.redraw(); });
+  desktop.redraw(); desktop.playback.requestFrame(); desktop.warm().catch(error => { desktop.session.status = String(error); desktop.redraw(); });
   let buffer = '';
   process.stdin.on('data', (chunk: Uint8Array) => {
     buffer += Buffer.from(chunk).toString('utf8'); const lines = buffer.split('\n'); buffer = lines.pop() || '';
@@ -87,5 +87,5 @@ export function runDesktopBackend(path: string): void {
       });
     }
   });
-  process.stdin.on('end', () => { desktop.dispose(); server.close(); process.exit(0); });
+  process.stdin.on('end', () => { desktop.dispose(); desktop.session.engine.dispose?.().finally(() => { server.close(); process.exit(0); }); if (!desktop.session.engine.dispose) { server.close(); process.exit(0); } });
 }

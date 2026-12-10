@@ -4,6 +4,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Session } from '../src/session.ts';
 import { fixture } from './fixtures.ts';
+import { disposeKinoEngines } from '../src/media/kino-rpc.ts';
 test('relative assets, pending agent batch, human edits and history survive save/reload', async () => {
   const f = await fixture(), path = join(f.dir, 'project.splice.json'); f.project.assets[0].path = 'synthetic.mp4'; writeFileSync(path, JSON.stringify(f.project));
   try {
@@ -13,5 +14,5 @@ test('relative assets, pending agent batch, human edits and history survive save
     await reloaded.engine.exportTimeline(reloaded.project, join(f.dir, 'relative.mp4'), { preset: 'software' });
     const savedDir = join(f.dir, 'other'); mkdirSync(savedDir); reloaded.save(join(savedDir, 'copy.splice.json')); assert.equal(reloaded.project.assets[0].path, '../synthetic.mp4');
     const copy = new Session(join(savedDir, 'copy.splice.json')); await copy.engine.grabFrame(copy.project, join(f.dir, 'rebased.png'), 500);
-  } finally { f.cleanup(); }
+  } finally { await disposeKinoEngines(); f.cleanup(); }
 });

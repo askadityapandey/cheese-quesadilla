@@ -8,7 +8,8 @@ function run(command: string, args: string[]): void {
   if (r.error) throw r.error; if (r.status) process.exit(r.status);
 }
 run(process.execPath, ['tools/build.ts', '--out', 'dist/splice-engine.exe']);
+copyFileSync('dist/splice-engine.exe', 'dist/splice.exe');
 run('cargo', ['+1.99.1', 'build', '--locked', '--release', '--manifest-path', 'desktop/Cargo.toml']);
 mkdirSync('dist', { recursive: true });
 copyFileSync(join(env.CARGO_TARGET_DIR, 'release', 'splice-desktop.exe'), resolve('dist/splice-desktop.exe'));
-console.log('Built dist/splice-desktop.exe + dist/splice-engine.exe. Keep both files together.');
+console.log('Built dist/splice-desktop.exe + dist/splice-engine.exe + dist/kino.exe. Keep all three files together.');

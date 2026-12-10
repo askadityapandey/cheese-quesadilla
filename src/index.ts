@@ -2,7 +2,8 @@ import { writeFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createProject } from './schema.ts';
 import { Session } from './session.ts';
-import { FfmpegRenderEngine } from './media/engine.ts';
+import { createRenderEngine } from './media/factory.ts';
+import { disposeKinoEngines } from './media/kino-rpc.ts';
 import { runStudio } from './ui/app.ts';
 import { AgentController } from './agent.ts';
 import { spliceAgentServer } from './agent-transport.ts';
@@ -29,15 +30,15 @@ async function main(): Promise<void> {
   const number = (name: string, fallback = 0): number => { const n = Number(option(name, String(fallback))); if (!Number.isFinite(n)) throw new Error(`Invalid ${name}`); return n; };
   const required = (name: string): string => { const v = option(name); if (!v) throw new Error(`Required ${name}`); return v; };
   if (args[0] === '--new') { if (!args[1]) throw new Error('Missing path'); writeFileSync(args[1], JSON.stringify(createProject(), null, 2) + '\n', { flag: 'wx' }); return; }
-  if (args.includes('--export')) { const path = args[0], s = new Session(path, new FfmpegRenderEngine(path, option('--cache-dir') || undefined)); if (!existsSync(path)) throw new Error('Project does not exist'); const outputPath = await s.engine.exportTimeline(s.project, resolve(required('--export')), { overwrite: args.includes('--overwrite') }); console.log(JSON.stringify({ ok: true, outputPath })); return; }
+  if (args.includes('--export')) { const path = args[0], s = new Session(path, createRenderEngine(path, option('--cache-dir') || undefined)); if (!existsSync(path)) throw new Error('Project does not exist'); const outputPath = await s.engine.exportTimeline(s.project, resolve(required('--export')), { overwrite: args.includes('--overwrite') }); console.log(JSON.stringify({ ok: true, outputPath })); return; }
   if (!['inspect', '--check', 'import', 'split', 'add-clip', 'ripple-delete', 'delete', 'move', 'trim', 'effects', 'jumpcut', 'caption', 'undo', 'redo', 'export', 'frame', 'contact-sheet'].includes(args[0])) {
-    const path = args[0].endsWith('.json') ? args[0] : resolve('project.splice.json'); const studioSession = new Session(path, new FfmpegRenderEngine(path, option('--cache-dir') || undefined)); if (!args[0].endsWith('.json')) await studioSession.import(args[0]); await runStudio(studioSession, args.includes('--agent') ? studio => new AgentController(studio).server() : undefined); process.exit(process.exitCode || 0);
+    const path = args[0].endsWith('.json') ? args[0] : resolve('project.splice.json'); const studioSession = new Session(path, createRenderEngine(path, option('--cache-dir') || undefined)); if (!args[0].endsWith('.json')) await studioSession.import(args[0]); await runStudio(studioSession, args.includes('--agent') ? studio => new AgentController(studio).server() : undefined); process.exit(process.exitCode || 0);
   }
   let command = args[0], projectPath = command === 'caption' ? args[2] : args[1];
   if (command === '--check') command = 'inspect';
   if (!projectPath) throw new Error('Missing project path');
   if (command !== 'import' && !existsSync(projectPath)) throw new Error('Project does not exist');
-  const session = new Session(projectPath, new FfmpegRenderEngine(projectPath, option('--cache-dir') || undefined));
+  const session = new Session(projectPath, createRenderEngine(projectPath, option('--cache-dir') || undefined));
   const origin = option('--origin', 'agent'); if (origin !== 'agent' && origin !== 'human') throw new Error('Invalid origin'); session.defaultOrigin = origin;
   let mutate = false, result: object = {};
   if (command === 'inspect') result = session.snapshot();
@@ -62,5 +63,5 @@ async function main(): Promise<void> {
   const output = { ok: true, command, ...result, ...(mutate ? { timeline: session.snapshot() } : {}) };
   console.log(JSON.stringify(output, null, args.includes('--json') ? undefined : 2));
 }
-main().catch((error: Error) => { if (process.argv.includes('--json')) console.log(JSON.stringify({ ok: false, error: error.message })); else console.error(error.message); process.exitCode = 1; });
+main().catch((error: Error) => { if (process.argv.includes('--json')) console.log(JSON.stringify({ ok: false, error: error.message })); else console.error(error.message); process.exitCode = 1; }).finally(async () => { if (process.argv[2] !== '--desktop-backend' && process.argv[2] !== 'mcp') await disposeKinoEngines(); });
 

@@ -10,6 +10,11 @@ import { exportTimeline, renderVision } from './renderer.ts';
 import type { ExportOptions } from './renderer.ts';
 import type { Project, Span } from '../schema.ts';
 export interface RenderEngine {
+  name?: string;
+  compositedPreview?: boolean;
+  renderProjectFrame?: (project: Project, timeMs: number, width: number, height: number) => Promise<Uint8Array>;
+  dispose?: () => Promise<void>;
+  rebase?: (projectPath: string) => void;
   cacheDir: string;
   probe(path: string): Promise<MediaInfo>;
   buildProxy(path: string, durationMs: number, progress?: (ratio: number) => void): Promise<string>;
@@ -27,8 +32,10 @@ export function projectCacheDir(projectPath: string, override?: string): string 
   return join(tmpdir(), 'splice-cache', hash);
 }
 export class FfmpegRenderEngine implements RenderEngine {
+  name = 'ffmpeg'; compositedPreview = false;
   cacheDir: string; frames = new FrameCache(); projectPath: string; cacheOverride?: string;
   constructor(projectPath: string, cacheDir?: string) { this.projectPath = resolve(projectPath); this.cacheOverride = cacheDir; this.cacheDir = projectCacheDir(projectPath, cacheDir); }
+  rebase(projectPath: string): void { this.projectPath = resolve(projectPath); this.cacheDir = projectCacheDir(projectPath, this.cacheOverride); }
   mediaPath(path: string): string { return resolve(dirname(this.projectPath), path); }
   materialize(project: Project): Project { return { ...project, assets: project.assets.map(a => ({ ...a, path: this.mediaPath(a.path) })) }; }
   probe(path: string): Promise<MediaInfo> { return probe(this.mediaPath(path)); }

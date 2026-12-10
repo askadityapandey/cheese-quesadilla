@@ -5,14 +5,14 @@ import { createProject, validateProject, projectDuration, duration } from './sch
 import type { Project, Span } from './schema.ts';
 import { createHistory, dispatch } from './state.ts';
 import type { Command, History } from './state.ts';
-import { FfmpegRenderEngine } from './media/engine.ts';
+import { createRenderEngine } from './media/factory.ts';
 import type { RenderEngine } from './media/engine.ts';
 // Derived preview data is not an edit and must not make Undo leave a project dirty.
 export function projectFingerprint(p: Project): string { return JSON.stringify({ ...p, assets: p.assets.map(a => ({ id: a.id, path: a.path, kind: a.kind, durationMs: a.durationMs, width: a.width, height: a.height, fps: a.fps, hasAudio: a.hasAudio })) }); }
 export class Session {
   path: string; history: History; engine: RenderEngine; playheadMs = 0; selectedClipId = ''; selectedTrackId = 'V1'; silences: Span[] = []; status = 'Ready'; dirty = false; savedJson = ''; defaultOrigin: 'human' | 'agent' = 'human';
   constructor(path: string, engine?: RenderEngine) {
-    this.path = resolve(path); this.engine = engine || new FfmpegRenderEngine(path);
+    this.path = resolve(path); this.engine = engine || createRenderEngine(path);
     this.history = createHistory(existsSync(path) ? validateProject(JSON.parse(readFileSync(path, 'utf8'))) : createProject(basename(path, '.splice.json')));
     this.savedJson = this.contentJson;
     const journal = join(this.engine.cacheDir, 'history.json');
@@ -39,7 +39,7 @@ export class Session {
     if (target !== this.path) {
       const rebase = (p: Project): Project => ({ ...p, assets: p.assets.map(a => ({ ...a, path: relative(dirname(target), resolve(dirname(this.path), a.path)).replace(/\\/g, '/') })) });
       this.history = { ...this.history, project: rebase(this.project), past: this.history.past.map(rebase), future: this.history.future.map(rebase), agentBaseline: this.history.agentBaseline ? rebase(this.history.agentBaseline) : null };
-      if (this.engine instanceof FfmpegRenderEngine) this.engine = new FfmpegRenderEngine(target, this.engine.cacheOverride);
+      this.engine.rebase?.(target);
     }
     writeFileSync(temp, JSON.stringify(this.project, null, 2) + '\n'); renameSync(temp, target); this.path = target;
     this.savedJson = this.contentJson; this.dirty = false;
@@ -61,6 +61,6 @@ export class Session {
     this.silences = spans.map(s => ({ startMs: Math.max(c.sourceInMs, s.startMs), endMs: Math.min(c.sourceOutMs, s.endMs) })).filter(s => s.endMs > s.startMs); return this.silences;
   }
   snapshot(): object {
-    return { version: 1, name: this.project.name, settings: this.project.settings, playheadMs: this.playheadMs, selectedClipId: this.selectedClipId, selectedTrackId: this.selectedTrackId, durationMs: projectDuration(this.project), assets: this.project.assets, tracks: this.project.tracks, clips: this.project.clips.map(c => ({ ...c, durationMs: duration(c) })), captions: this.project.captions, lastAgentBatch: this.history.lastAgentBatch, silences: this.silences, status: this.status, warnings: this.project.assets.filter(a => !existsSync(resolve(dirname(this.path), a.path))).map(a => `Missing asset: ${a.path}`) };
+    return { version: 1, name: this.project.name, engine: this.engine.name || 'custom', settings: this.project.settings, playheadMs: this.playheadMs, selectedClipId: this.selectedClipId, selectedTrackId: this.selectedTrackId, durationMs: projectDuration(this.project), assets: this.project.assets, tracks: this.project.tracks, clips: this.project.clips.map(c => ({ ...c, durationMs: duration(c) })), captions: this.project.captions, lastAgentBatch: this.history.lastAgentBatch, silences: this.silences, status: this.status, warnings: this.project.assets.filter(a => !existsSync(resolve(dirname(this.path), a.path))).map(a => `Missing asset: ${a.path}`) };
   }
 }
