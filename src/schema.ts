@@ -4,18 +4,20 @@ export interface Asset {
   proxyPath?: string; peaks?: number[];
 }
 export interface Track { id: string; kind: 'overlay' | 'video' | 'audio' | 'caption'; muted: boolean; locked: boolean }
+export interface LayerTransform { x: number; y: number; scale: number; rotation: number; opacity: number; crop: { left: number; top: number; right: number; bottom: number } }
+export interface TransformKeyframe extends LayerTransform { timeMs: number }
 export interface Clip {
   id: string; trackId: string; assetId: string; timelineStartMs: number;
   sourceInMs: number; sourceOutMs: number; speed: number; volume: number; normalizeLufs: boolean;
   zoom: { scale: number; targetScale: number; x: number; y: number };
-  transitionIn: { type: 'none' | 'fade'; durationMs: number };
-  fadeOutMs?: number;
+  transitionIn: { type: 'none' | 'fade' | 'dissolve'; durationMs: number };
+  fadeOutMs?: number; fit?: 'contain' | 'cover'; transform?: LayerTransform; keyframes?: TransformKeyframe[]; audioFadeInMs?: number; audioFadeOutMs?: number; audioDetached?: boolean;
   overlay: { x: number; y: number; scale: number };
 }
-export interface Caption { id: string; startMs: number; endMs: number; text: string; style: 'bold-box' | 'minimal' | 'accent-highlight'; position: 'top' | 'center' | 'bottom' }
+export interface Caption { id: string; startMs: number; endMs: number; text: string; style: 'bold-box' | 'minimal' | 'accent-highlight'; position: 'top' | 'center' | 'bottom'; x?: number; y?: number; fontSize?: number; maxWidth?: number }
 export interface Project {
   version: 1; name: string;
-  settings: { width: number; height: number; fps: number; aspect: '16:9' | '9:16'; loudnessTargetLufs: number };
+  settings: { width: number; height: number; fps: number; aspect: '16:9' | '9:16'; loudnessTargetLufs: number; autoAspect?: boolean };
   assets: Asset[]; tracks: Track[]; clips: Clip[]; captions: Caption[];
 }
 export interface Span { startMs: number; endMs: number }
@@ -23,7 +25,7 @@ export const duration = (c: Clip): number => Math.round((c.sourceOutMs - c.sourc
 export const endOf = (c: Clip): number => c.timelineStartMs + duration(c);
 export const projectDuration = (p: Project): number => Math.max(0, ...p.clips.map(endOf), ...p.captions.map(c => c.endMs));
 export function createProject(name = 'untitled'): Project {
-  return { version: 1, name, settings: { width: 1920, height: 1080, fps: 30, aspect: '16:9', loudnessTargetLufs: -14 }, assets: [], tracks: [
+  return { version: 1, name, settings: { width: 1920, height: 1080, fps: 30, aspect: '16:9', loudnessTargetLufs: -14, autoAspect: true }, assets: [], tracks: [
     { id: 'V2', kind: 'overlay', muted: false, locked: false },
     { id: 'V1', kind: 'video', muted: false, locked: false },
     { id: 'A1', kind: 'audio', muted: false, locked: false },
@@ -32,7 +34,16 @@ export function createProject(name = 'untitled'): Project {
 }
 export function createClip(id: string, asset: Asset, trackId = 'V1', start = 0): Clip {
   return { id, assetId: asset.id, trackId, timelineStartMs: start, sourceInMs: 0, sourceOutMs: asset.durationMs, speed: 1, volume: 1, normalizeLufs: false,
-    zoom: { scale: 1, targetScale: 1, x: .5, y: .5 }, transitionIn: { type: 'none', durationMs: 0 }, fadeOutMs: 0, overlay: { x: .05, y: .05, scale: .35 } };
+    fit: 'contain', zoom: { scale: 1, targetScale: 1, x: .5, y: .5 }, transitionIn: { type: 'none', durationMs: 0 }, fadeOutMs: 0, overlay: { x: .05, y: .05, scale: .35 } };
+}
+export function defaultTransform(): LayerTransform { return { x: .5, y: .5, scale: 1, rotation: 0, opacity: 1, crop: { left: 0, top: 0, right: 0, bottom: 0 } }; }
+export function transformAt(c: Clip, elapsed: number): LayerTransform {
+  const base = c.transform || { ...defaultTransform(), ...(c.trackId !== 'V1' ? { x: c.overlay.x + c.overlay.scale/2, y: c.overlay.y + c.overlay.scale/2, scale: c.overlay.scale } : {}) };
+  const keys = c.keyframes || []; if (!keys.length) return base;
+  const left = [...keys].reverse().find(k => k.timeMs <= elapsed) || keys[0], right = keys.find(k => k.timeMs > elapsed) || keys[keys.length-1];
+  const t = Math.max(0,Math.min(1,(elapsed-left.timeMs)/Math.max(1,right.timeMs-left.timeMs)));
+  const lerp=(a:number,b:number)=>a+(b-a)*t;
+  return { x:lerp(left.x,right.x), y:lerp(left.y,right.y), scale:lerp(left.scale,right.scale), rotation:lerp(left.rotation,right.rotation), opacity:lerp(left.opacity,right.opacity), crop:{ left:lerp(left.crop.left,right.crop.left),top:lerp(left.crop.top,right.crop.top),right:lerp(left.crop.right,right.crop.right),bottom:lerp(left.crop.bottom,right.crop.bottom) } };
 }
 function check(ok: unknown, message: string): asserts ok { if (!ok) throw new Error(message); }
 function integer(n: unknown, min = 0): boolean { return typeof n === 'number' && Number.isSafeInteger(n) && n >= min; }
@@ -55,9 +66,14 @@ export function validateProject(value: unknown): Project {
     check(bounded(c.speed, .25, 4) && bounded(c.volume, 0, 2) && typeof c.normalizeLufs === 'boolean', 'Invalid speed or volume');
     check(c.zoom && bounded(c.zoom.scale, 1, 8) && bounded(c.zoom.targetScale, 1, 8) && bounded(c.zoom.x, 0, 1) && bounded(c.zoom.y, 0, 1), 'Invalid zoom');
     check(c.overlay && bounded(c.overlay.x, 0, 1) && bounded(c.overlay.y, 0, 1) && bounded(c.overlay.scale, .01, 1), 'Invalid overlay');
-    check(c.transitionIn && ['none', 'fade'].includes(c.transitionIn.type) && integer(c.transitionIn.durationMs) && (c.fadeOutMs === undefined || integer(c.fadeOutMs)), 'Invalid fade');
+    if (c.fit !== undefined) check(['contain','cover'].includes(c.fit), 'Invalid fit mode');
+    for (const value of [c.audioFadeInMs,c.audioFadeOutMs]) check(value===undefined||integer(value), 'Invalid audio fade');
+    const transforms = [...(c.transform ? [c.transform] : []), ...(c.keyframes || [])];
+    for (const t of transforms) check(bounded(t.x,-2,3)&&bounded(t.y,-2,3)&&bounded(t.scale,.01,8)&&bounded(t.rotation,-36000,36000)&&bounded(t.opacity,0,1)&&t.crop!==undefined&&Object.values(t.crop).every(v=>bounded(v,0,.95))&&t.crop.left+t.crop.right<.99&&t.crop.top+t.crop.bottom<.99,'Invalid layer transform');
+    if (c.keyframes) check(c.keyframes.every((k,i)=>integer(k.timeMs)&&k.timeMs<=duration(c)&&(i===0||k.timeMs>c.keyframes![i-1].timeMs)), 'Invalid keyframe times');
+    check(c.transitionIn && ['none', 'fade', 'dissolve'].includes(c.transitionIn.type) && integer(c.transitionIn.durationMs) && (c.fadeOutMs === undefined || integer(c.fadeOutMs)), 'Invalid fade');
   }
-  for (const c of p.captions) check(integer(c.startMs) && integer(c.endMs, 1) && c.endMs > c.startMs && typeof c.text === 'string' && ['bold-box', 'minimal', 'accent-highlight'].includes(c.style) && ['top', 'center', 'bottom'].includes(c.position), 'Invalid caption');
+  for (const c of p.captions) { check((c.x===undefined||bounded(c.x,0,1))&&(c.y===undefined||bounded(c.y,0,1))&&(c.fontSize===undefined||bounded(c.fontSize,8,300))&&(c.maxWidth===undefined||bounded(c.maxWidth,.1,1)), 'Invalid text placement'); check(integer(c.startMs) && integer(c.endMs, 1) && c.endMs > c.startMs && typeof c.text === 'string' && ['bold-box', 'minimal', 'accent-highlight'].includes(c.style) && ['top', 'center', 'bottom'].includes(c.position), 'Invalid caption'); }
   return p;
 }
 export function parseSrt(input: string): Caption[] {

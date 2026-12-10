@@ -8,13 +8,20 @@ import { buildProxy, FrameCache, streamFrames } from './proxy.ts';
 import { detectSilences, extractWaveform } from './waveform.ts';
 import { exportTimeline, renderVision } from './renderer.ts';
 import type { ExportOptions } from './renderer.ts';
-import type { Project, Span } from '../schema.ts';
+import type { Project, Span, Caption } from '../schema.ts';
+import { TaskToken } from './tasks.ts';
+import {transcribe} from './transcription.ts';
+import type {TranscriptionOptions} from './transcription.ts';
 export interface RenderEngine {
   name?: string;
   compositedPreview?: boolean;
   renderProjectFrame?: (project: Project, timeMs: number, width: number, height: number) => Promise<Uint8Array>;
   dispose?: () => Promise<void>;
   rebase?: (projectPath: string) => void;
+  cancelExport?: ()=>Promise<void>;
+  cancelPreparation?: ()=>void;
+  cancelTranscription?: ()=>void;
+  transcribe(path:string,options:TranscriptionOptions):Promise<Caption[]>;
   cacheDir: string;
   probe(path: string): Promise<MediaInfo>;
   buildProxy(path: string, durationMs: number, progress?: (ratio: number) => void): Promise<string>;
@@ -34,12 +41,17 @@ export function projectCacheDir(projectPath: string, override?: string): string 
 export class FfmpegRenderEngine implements RenderEngine {
   name = 'ffmpeg'; compositedPreview = false;
   cacheDir: string; frames = new FrameCache(); projectPath: string; cacheOverride?: string;
+  preparationToken=new TaskToken();
+  speechToken:TaskToken|null=null;
+  cancelTranscription():void{this.speechToken?.cancel();}
+  async transcribe(path:string,options:TranscriptionOptions):Promise<Caption[]>{if(this.speechToken)throw new Error('Caption generation is already running');const token=new TaskToken();this.speechToken=token;try{return await transcribe(this.mediaPath(path),this.cacheDir,options,token);}finally{this.speechToken=null;}}
+  cancelPreparation():void{this.preparationToken.cancel();}
   constructor(projectPath: string, cacheDir?: string) { this.projectPath = resolve(projectPath); this.cacheOverride = cacheDir; this.cacheDir = projectCacheDir(projectPath, cacheDir); }
   rebase(projectPath: string): void { this.projectPath = resolve(projectPath); this.cacheDir = projectCacheDir(projectPath, this.cacheOverride); }
   mediaPath(path: string): string { return resolve(dirname(this.projectPath), path); }
   materialize(project: Project): Project { return { ...project, assets: project.assets.map(a => ({ ...a, path: this.mediaPath(a.path) })) }; }
   probe(path: string): Promise<MediaInfo> { return probe(this.mediaPath(path)); }
-  async buildProxy(path: string, durationMs: number, progress?: (ratio: number) => void): Promise<string> { const full = this.mediaPath(path), stat = statSync(full), hash = createHash('sha256').update('v2:' + full + ':' + durationMs + ':' + stat.size + ':' + stat.mtimeMs).digest('hex').slice(0, 24); const info = await probe(full); return buildProxy(full, join(this.cacheDir, `${hash}.proxy.mp4`), durationMs, progress, Math.min(60, info.fps || 30)); }
+  async buildProxy(path: string, durationMs: number, progress?: (ratio: number) => void): Promise<string> { if(this.preparationToken.cancelled)this.preparationToken=new TaskToken();const token=this.preparationToken; const full = this.mediaPath(path), stat = statSync(full), hash = createHash('sha256').update('v2:' + full + ':' + durationMs + ':' + stat.size + ':' + stat.mtimeMs).digest('hex').slice(0, 24); const info = await probe(full);token.check(); return buildProxy(full, join(this.cacheDir, `${hash}.proxy.mp4`), durationMs, progress, Math.min(60, info.fps || 30),token); }
   extractFrameRgba(path: string, timeMs: number, width: number, height: number): Promise<Uint8Array> { return this.frames.extract(this.mediaPath(path), timeMs, width, height); }
   streamFrames(path: string, sourceMs: number, sourceEndMs: number, speed: number, width: number, height: number, onFrame: (pixels: Uint8Array) => void): () => void { return streamFrames(this.mediaPath(path), sourceMs, sourceEndMs, speed, width, height, onFrame); }
   extractWaveform(path: string, buckets?: number): Promise<number[]> { return extractWaveform(this.mediaPath(path), buckets); }

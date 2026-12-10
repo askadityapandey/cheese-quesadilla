@@ -1,6 +1,7 @@
-import { writeFileSync, existsSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { createProject } from './schema.ts';
+import { writeFileSync, existsSync, mkdirSync } from 'node:fs';
+import { resolve, dirname } from 'node:path';
+import type { Command } from './state.ts';
+import { validateProject, createProject } from './schema.ts';
 import { Session } from './session.ts';
 import { createRenderEngine } from './media/factory.ts';
 import { disposeKinoEngines } from './media/kino-rpc.ts';
@@ -29,9 +30,13 @@ async function main(): Promise<void> {
   const option = (name: string, fallback = ''): string => { const i = args.indexOf(name); if (i < 0) return fallback; if (i + 1 >= args.length) throw new Error(`Missing value for ${name}`); return args[i + 1]; };
   const number = (name: string, fallback = 0): number => { const n = Number(option(name, String(fallback))); if (!Number.isFinite(n)) throw new Error(`Invalid ${name}`); return n; };
   const required = (name: string): string => { const v = option(name); if (!v) throw new Error(`Required ${name}`); return v; };
+  if(args[0]==='new'){
+    if(!args[1])throw new Error('Missing project path');const p=createProject(option('--name','Untitled')),aspect=option('--aspect','auto');
+    if(!['auto','16:9','9:16'].includes(aspect))throw new Error('Invalid aspect');p.settings.autoAspect=aspect==='auto';if(aspect==='9:16'){p.settings.aspect='9:16';p.settings.width=1080;p.settings.height=1920;}p.settings.fps=number('--fps',30);validateProject(p);const path=resolve(args[1]);mkdirSync(dirname(path),{recursive:true});writeFileSync(path,JSON.stringify(p,null,2)+'\n',{flag:'wx'});console.log(JSON.stringify({ok:true,path,project:p}));return;
+  }
   if (args[0] === '--new') { if (!args[1]) throw new Error('Missing path'); writeFileSync(args[1], JSON.stringify(createProject(), null, 2) + '\n', { flag: 'wx' }); return; }
   if (args.includes('--export')) { const path = args[0], s = new Session(path, createRenderEngine(path, option('--cache-dir') || undefined)); if (!existsSync(path)) throw new Error('Project does not exist'); const outputPath = await s.engine.exportTimeline(s.project, resolve(required('--export')), { overwrite: args.includes('--overwrite') }); console.log(JSON.stringify({ ok: true, outputPath })); return; }
-  if (!['inspect', '--check', 'import', 'split', 'add-clip', 'ripple-delete', 'delete', 'move', 'trim', 'effects', 'jumpcut', 'caption', 'undo', 'redo', 'export', 'frame', 'contact-sheet'].includes(args[0])) {
+  if (!['edit', 'duplicate', 'detach-audio', 'inspect', '--check', 'import', 'split', 'add-clip', 'ripple-delete', 'delete', 'move', 'trim', 'effects', 'jumpcut', 'caption', 'undo', 'redo', 'export', 'frame', 'contact-sheet'].includes(args[0])) {
     const path = args[0].endsWith('.json') ? args[0] : resolve('project.splice.json'); const studioSession = new Session(path, createRenderEngine(path, option('--cache-dir') || undefined)); if (!args[0].endsWith('.json')) await studioSession.import(args[0]); await runStudio(studioSession, args.includes('--agent') ? studio => new AgentController(studio).server() : undefined); process.exit(process.exitCode || 0);
   }
   let command = args[0], projectPath = command === 'caption' ? args[2] : args[1];
@@ -41,7 +46,10 @@ async function main(): Promise<void> {
   const session = new Session(projectPath, createRenderEngine(projectPath, option('--cache-dir') || undefined));
   const origin = option('--origin', 'agent'); if (origin !== 'agent' && origin !== 'human') throw new Error('Invalid origin'); session.defaultOrigin = origin;
   let mutate = false, result: object = {};
-  if (command === 'inspect') result = session.snapshot();
+  if(command==='edit'){session.edit({...JSON.parse(required('--command')) as Command,origin});mutate=true;}
+  else if(command==='duplicate'){session.edit({type:'DUPLICATE_CLIPS',clipIds:required('--clips').split(','),timeMs:args.includes('--at')?number('--at'):undefined});mutate=true;}
+  else if(command==='detach-audio'){session.edit({type:'DETACH_AUDIO',clipId:required('--clip'),trackId:option('--track','A1')});mutate=true;}
+  else if (command === 'inspect') result = session.snapshot();
   else if (command === 'import') { if (!args[2]) throw new Error('Missing media path'); await session.import(args[2], option('--track') || undefined); mutate = true; }
   else if (command === 'split') { session.edit({ type: 'SPLIT_AT_PLAYHEAD', timeMs: number('--at'), trackId: option('--track') || undefined }); mutate = true; }
   else if (command === 'add-clip') { session.edit({ type: 'ADD_CLIP', assetId: required('--asset'), trackId: option('--track', 'V1'), timelineStartMs: number('--at'), sourceInMs: number('--in'), sourceOutMs: args.includes('--out') ? number('--out') : undefined }); mutate = true; }
@@ -52,10 +60,11 @@ async function main(): Promise<void> {
   else if (command === 'jumpcut') { const clipId = option('--clip', session.selectedClipId), spans = await session.detect(clipId, number('--noise-db', -32), number('--min-ms', 350)); result = { spans }; if (!args.includes('--dry-run')) { session.edit({ type: 'APPLY_SILENCE_CUTS', clipId, spans }); mutate = true; } }
   else if (command === 'caption') {
     const action = args[1], id = option('--id', `cap_${session.project.captions.length + 1}`);
-    if (action === 'delete') session.edit({ type: 'DELETE_CAPTION', id: required('--id') });
-    else { const caption = { id, startMs: number('--start'), endMs: number('--end'), text: required('--text'), style: option('--style', 'bold-box') as 'bold-box', position: option('--position', 'bottom') as 'bottom' }; if (action === 'update') session.edit({ type: 'UPDATE_CAPTION', id: required('--id'), props: { startMs: caption.startMs, endMs: caption.endMs, text: caption.text, style: caption.style, position: caption.position } }); else if (action === 'add') session.edit({ type: 'ADD_CAPTION', caption }); else throw new Error('Unknown caption command'); } mutate = true;
+    if(action==='auto'){result={captionsAdded:await session.autoCaption(option('--clip',session.selectedClipId),option('--language','auto'))};}
+    else if (action === 'delete') session.edit({ type: 'DELETE_CAPTION', id: required('--id') });
+    else { const caption = { id, startMs: number('--start'), endMs: number('--end'), text: required('--text'), style: option('--style', 'bold-box') as 'bold-box', position: option('--position', 'bottom') as 'bottom',x:args.includes('--x')?number('--x'):undefined,y:args.includes('--y')?number('--y'):undefined,fontSize:args.includes('--font-size')?number('--font-size'):undefined,maxWidth:args.includes('--width')?number('--width'):undefined }; if (action === 'update') session.edit({ type: 'UPDATE_CAPTION', id: required('--id'), props: { startMs: caption.startMs, endMs: caption.endMs, text: caption.text, style: caption.style, position: caption.position,x:caption.x,y:caption.y,fontSize:caption.fontSize,maxWidth:caption.maxWidth } }); else if (action === 'add') session.edit({ type: 'ADD_CAPTION', caption }); else throw new Error('Unknown caption command'); } mutate = true;
   } else if (command === 'undo' || command === 'redo') { session.edit({ type: command === 'undo' ? 'UNDO' : 'REDO' }); mutate = true; }
-  else if (command === 'export') { const aspect = option('--aspect'); if (aspect && aspect !== '16:9' && aspect !== '9:16') throw new Error('Invalid aspect'); result = { outputPath: await session.engine.exportTimeline(session.project, resolve(required('-o')), { aspect: aspect === '9:16' ? '9:16' : aspect === '16:9' ? '16:9' : undefined, overwrite: args.includes('--overwrite') }) }; }
+  else if (command === 'export') { const aspect = option('--aspect'); if (aspect && aspect !== '16:9' && aspect !== '9:16') throw new Error('Invalid aspect'); result = { outputPath: await session.engine.exportTimeline(session.project, resolve(required('-o')), { aspect: aspect === '9:16' ? '9:16' : aspect === '16:9' ? '16:9' : undefined, resolution:args.includes('--resolution')?number('--resolution'):undefined,fps:args.includes('--fps')?number('--fps'):undefined,quality:option('--quality','high') as 'high',preset:option('--encoder','auto') as 'auto',overwrite: args.includes('--overwrite') }) }; }
   else if (command === 'frame') result = { outputPath: await session.engine.grabFrame(session.project, resolve(required('-o')), number('--at')) };
   else if (command === 'contact-sheet') result = { outputPath: await session.engine.extractContactSheet(session.project, resolve(required('-o')), number('--from'), number('--to'), number('--cols', 4), number('--count', 8)) };
   else throw new Error(`Unknown command: ${command}`);

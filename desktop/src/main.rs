@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod bridge;
 mod icons;
+mod layers;
 use bridge::Bridge;
 use rune::{
     App, AppSpec, CloseResponse, Color, Cursor, Cx, Drag, El, FileDialogOptions, Key, KeyEvent,
@@ -97,7 +98,26 @@ struct State {
     caption_id: String,
     caption_style: String,
     caption_position: String,
+    caption_reset_position: bool,
+    caption_language: String,
+    hidden_jobs: Vec<u64>,
     zoom: f32,
+    selection: Vec<String>,
+    clip_down: Option<String>,
+    caption_drag: Option<(String, f64, f64)>,
+    selected_caption: String,
+    layer_drag: Option<(String, Value, bool)>,
+    layer_ghost: Option<Value>,
+    hit_rects: HashMap<String, [f32; 4]>,
+    library_drag: String,
+    drag_point: [f32; 2],
+    safe_areas: bool,
+    project_name: TextEdit,
+    project_aspect: String,
+    project_fps: String,
+    caption_font: TextEdit,
+    caption_width: TextEdit,
+
     snap: bool,
     snap_at: Option<f64>,
     drag_mode: String,
@@ -105,6 +125,9 @@ struct State {
     thumb: HashMap<String, Pixels>,
     export_aspect: String,
     export_preset: String,
+    export_resolution: String,
+    export_fps: String,
+    export_quality: String,
     slider: Option<(String, f64)>,
     drag: Option<String>,
     ghost: f64,
@@ -128,7 +151,25 @@ impl Default for State {
             caption_id: String::new(),
             caption_style: "bold-box".into(),
             caption_position: "bottom".into(),
+            caption_reset_position: false,
+            caption_language: "auto".into(),
+            hidden_jobs: vec![],
             zoom: 1.,
+            selection: vec![],
+            clip_down: None,
+            caption_drag: None,
+            selected_caption: String::new(),
+            layer_drag: None,
+            layer_ghost: None,
+            hit_rects: HashMap::new(),
+            library_drag: String::new(),
+            drag_point: [0., 0.],
+            safe_areas: true,
+            project_name: TextEdit::new("Untitled"),
+            project_aspect: "auto".into(),
+            project_fps: "30".into(),
+            caption_font: TextEdit::new("59"),
+            caption_width: TextEdit::new("80"),
             snap: true,
             snap_at: None,
             drag_mode: String::new(),
@@ -136,6 +177,9 @@ impl Default for State {
             thumb: HashMap::new(),
             export_aspect: "16:9".into(),
             export_preset: "auto".into(),
+            export_resolution: "project".into(),
+            export_fps: "project".into(),
+            export_quality: "standard".into(),
             slider: None,
             drag: None,
             ghost: 0.,
@@ -186,13 +230,40 @@ impl State {
             c.map(|x| num(&x["endMs"])).unwrap_or(at + 2000.) / 1000.
         ));
         self.caption_style = c.map(|x| string(&x["style"])).unwrap_or("bold-box".into());
+        self.caption_reset_position = false;
+        self.selected_caption = c.map(|v| string(&v["id"])).unwrap_or_default();
+        self.caption_font = TextEdit::new(
+            c.map(|v| layers::number(&v["fontSize"], 59.4).round().to_string())
+                .unwrap_or("59".into()),
+        );
+        self.caption_width = TextEdit::new(
+            c.map(|v| {
+                (layers::number(&v["maxWidth"], 0.8) * 100.)
+                    .round()
+                    .to_string()
+            })
+            .unwrap_or("80".into()),
+        );
         self.caption_position = c.map(|x| string(&x["position"])).unwrap_or("bottom".into());
         self.modal = "caption".into();
     }
     fn caption_save(&mut self) {
         match (parse_time(&self.start.text), parse_time(&self.end.text)) {
             (Some(a), Some(b)) if b > a && !self.caption.text.trim().is_empty() => {
-                let props = json!({"startMs":a,"endMs":b,"text":self.caption.text,"style":self.caption_style,"position":self.caption_position});
+                let Ok(font) = self.caption_font.text.parse::<f64>() else {
+                    self.error = "Enter a valid font size".into();
+                    return;
+                };
+                let Ok(width) = self.caption_width.text.parse::<f64>() else {
+                    self.error = "Enter a valid text width".into();
+                    return;
+                };
+                let mut props = json!({"fontSize":font,"maxWidth":width/100.,"startMs":a,"endMs":b,"text":self.caption.text,"style":self.caption_style,"position":self.caption_position});
+                if self.caption_reset_position {
+                    let r = layers::text_rect(&props, &self.timeline()["settings"]);
+                    props["x"] = json!(0.5);
+                    props["y"] = json!(r.y);
+                }
                 if self.caption_id.is_empty() {
                     let mut cap = props;
                     cap["id"] = json!(format!(
@@ -230,9 +301,25 @@ fn setup(s: &mut State, wake: Waker) {
         .find(|a| a[0] == "--project")
         .map(|a| a[1].clone())
         .unwrap_or_else(|| {
-            std::env::current_dir()
+            let legacy = std::env::current_dir()
                 .unwrap_or_default()
-                .join("project.splice.json")
+                .join("project.splice.json");
+            if legacy.is_file() {
+                return legacy.to_string_lossy().into();
+            }
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::var_os("CQ_SETTINGS_DIR")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| {
+                    std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
+                        .join("cheese-quesadilla")
+                });
+            root.join("drafts")
+                .join(stamp.to_string())
+                .join("Untitled.splice.json")
                 .to_string_lossy()
                 .into()
         });
@@ -243,21 +330,38 @@ fn setup(s: &mut State, wake: Waker) {
 }
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let Some(b) = &s.bridge else { return false };
-    let (state, frame, error, thumbnails) = {
+    let (state, frame, error, thumbnails, open_project) = {
         let mut i = b.inbox.lock().unwrap();
         (
             i.state.take(),
             i.frame.take(),
             i.error.take(),
             std::mem::take(&mut i.thumbnails),
+            i.open_project.take(),
         )
     };
+    if let Some(path) = open_project {
+        open_window(s, &path);
+    }
     let changed = state.is_some() || frame.is_some() || error.is_some() || !thumbnails.is_empty();
     for (key, (w, h, data)) in thumbnails {
         let pixels = s.thumb.entry(key).or_insert_with(Pixels::new);
         pixels.set(w, h, data);
     }
     if let Some(v) = state {
+        if let Some(ids) = v["selectedClipIds"].as_array() {
+            s.selection = ids
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect();
+        }
+        if !s.selected_caption.is_empty()
+            && !arr(&v["timeline"]["captions"])
+                .iter()
+                .any(|c| c["id"] == s.selected_caption)
+        {
+            s.selected_caption.clear();
+        }
         s.data = v;
     }
     if let Some((w, h, p)) = frame {
@@ -289,6 +393,25 @@ fn import(_: &mut State, tx: &mut Tx) {
         },
     );
 }
+fn open_window(s: &mut State, path: &str) {
+    if s.demo {
+        s.sent.push(json!({"action":"open_window","path":path}));
+        return;
+    }
+    match std::env::current_exe().and_then(|exe| {
+        std::process::Command::new(exe)
+            .args(["--project", path])
+            .spawn()
+    }) {
+        Ok(_) => {}
+        Err(e) => s.error = e.to_string(),
+    }
+}
+fn new_project_file(_: &mut State, tx: &mut Tx) {
+    tx.save_file(FileDialogOptions{title:"Create project".into(),file_name:Some("Untitled.splice.json".into()),directory:std::env::var_os("USERPROFILE").map(|p|std::path::PathBuf::from(p).join("Documents")),filters:vec![("Video project".into(),vec!["json".into()])],..Default::default()},|s:&mut State,r,_|match r{
+        Ok(Some(path))=>{s.send(json!({"action":"new_project","path":path.to_string_lossy(),"name":s.project_name.text,"aspect":s.project_aspect,"fps":s.project_fps.parse::<f64>().unwrap_or(30.)}));s.modal.clear();},Err(e)=>s.error=e.to_string(),_=>{}
+    });
+}
 fn save(s: &mut State, _: &mut Tx) {
     s.send(json!({"action":"save"}));
 }
@@ -306,6 +429,36 @@ fn save_as(_: &mut State, tx: &mut Tx) {
             _ => {}
         },
     );
+}
+fn export_estimate(s: &State) -> String {
+    let settings = &s.timeline()["settings"];
+    let short = s
+        .export_resolution
+        .parse::<f64>()
+        .unwrap_or(num(&settings["width"]).min(num(&settings["height"])));
+    let fps = s.export_fps.parse::<f64>().unwrap_or(num(&settings["fps"]));
+    let long = (short * 16. / 9. / 2.).round() * 2.;
+    let (width, height) = if s.export_aspect == "9:16" {
+        (short, long)
+    } else {
+        (long, short)
+    };
+    let rate = width
+        * height
+        * fps
+        * if s.export_quality == "high" {
+            0.12
+        } else if s.export_quality == "standard" {
+            0.08
+        } else {
+            0.04
+        };
+    let mb = (rate + 192000.) * num(&s.timeline()["durationMs"]) / 1000. / 8. / 1000000.;
+    format!(
+        "{width:.0} x {height:.0} / {fps} fps / estimated {:.0}-{:.0} MB (content dependent)",
+        mb * 0.5,
+        mb * 1.5
+    )
 }
 fn export(_: &mut State, tx: &mut Tx) {
     tx.save_file(
@@ -435,11 +588,9 @@ fn notices(s: &State) -> El {
                 ))),
         );
     }
-    if let Some(job) = arr(&s.data["jobs"])
-        .iter()
-        .rev()
-        .find(|j| j["action"] == "export_video")
-    {
+    if let Some(job) = arr(&s.data["jobs"]).iter().rev().find(|j| {
+        j["action"] == "export_video" && !s.hidden_jobs.contains(&j["id"].as_u64().unwrap_or(0))
+    }) {
         let state = string(&job["status"]);
         let mut banner = row()
             .key("export-status")
@@ -453,6 +604,8 @@ fn notices(s: &State) -> El {
                 format!("[ > ] Exporting / {:.0}%", num(&s.data["exportProgress"]))
             } else if state == "complete" {
                 "[ x ] Export complete".into()
+            } else if state == "cancelled" {
+                "[ - ] Export cancelled".into()
             } else {
                 "[ ! ] Export failed".into()
             }))
@@ -464,9 +617,48 @@ fn notices(s: &State) -> El {
                 })
                 .grow(1.),
             );
-        if state == "failed" && s.data["canRetryExport"] == true {
+        if (state == "failed" || state == "cancelled") && s.data["canRetryExport"] == true {
             banner = banner.child(button("retry-export", "Retry export", |s, _| {
                 s.send(json!({"action":"retry_export"}))
+            }));
+        }
+        if state == "running" {
+            banner = banner.child(button("cancel-export", "Cancel export", |s, _| {
+                s.send(json!({"action":"cancel_export"}))
+            }));
+        }
+        if state != "running" {
+            let id = job["id"].as_u64().unwrap_or(0);
+            banner = banner.child(button("dismiss-export", "Dismiss", move |s, _| {
+                s.hidden_jobs.push(id)
+            }));
+        }
+        notices = notices.child(banner);
+    }
+    if let Some(job) = arr(&s.data["jobs"]).iter().rev().find(|j| {
+        j["action"] == "auto_caption" && !s.hidden_jobs.contains(&j["id"].as_u64().unwrap_or(0))
+    }) {
+        let running = job["status"] == "running";
+        let mut banner = row()
+            .h(42.)
+            .px(16.)
+            .gap(10.)
+            .center_y()
+            .fill(color("#252525"))
+            .child(label(if running {
+                format!("Local captions / {:.0}%", num(&s.data["captionProgress"]))
+            } else {
+                format!("Captions / {}", string(&job["status"]))
+            }))
+            .child(muted(string(&job["result"])).grow(1.));
+        if running {
+            banner = banner.child(button("cancel-captions", "Cancel", |s, _| {
+                s.send(json!({"action":"cancel_captions"}))
+            }));
+        } else {
+            let id = job["id"].as_u64().unwrap_or(0);
+            banner = banner.child(button("dismiss-captions", "Dismiss", move |s, _| {
+                s.hidden_jobs.push(id)
             }));
         }
         notices = notices.child(banner);
@@ -518,6 +710,12 @@ fn header(s: &State) -> El {
                 )))
                 .child(muted("CHEESE QUESADILLA / LOCAL EDITOR")),
         )
+        .child(button("project-settings", "Project", |s, _| {
+            s.project_name = TextEdit::new(string(&s.timeline()["name"]));
+            s.project_aspect = string(&s.timeline()["settings"]["aspect"]);
+            s.project_fps = layers::number(&s.timeline()["settings"]["fps"], 30.).to_string();
+            s.modal = "project".into();
+        }))
         .child(button("open", "Open", open))
         .child(button("import", "Import", import))
         .child(
@@ -545,9 +743,11 @@ fn library(s: &State) -> El {
         let id = string(&a["id"]);
         let audio = a["kind"] == "audio";
         let place = id.clone();
+        let dragged = id.clone();
         let mut card = col().gap(6.).padding(8.).w_full().fill(color("#202020")).radius(3.)
             .hover(color("#292929")).focusable(true).key(format!("asset-{id}")).role("button").label(format!("Place {} at playhead",name(a["path"].as_str().unwrap_or("Media"))))
-            .cursor(Cursor::Pointer).on_press(move |s: &mut State,_: &mut Tx| s.edit(json!({"type":"ADD_CLIP","assetId":place,"trackId":if audio{"A1"}else{"V1"},"timelineStartMs":s.timeline()["playheadMs"]})));
+            .cursor(Cursor::Pointer).on_press(move |s: &mut State,_: &mut Tx| s.edit(json!({"type":"ADD_CLIP","assetId":place,"trackId":if audio{"A1"}else{"V1"},"timelineStartMs":s.timeline()["playheadMs"]})))
+            .on_drag(move|s:&mut State,d:&mut Drag,_|library_gesture(s,d,&dragged));
         if let Some(pixels) = s.thumb.get(&format!("{id}-1")) {
             card = card.child(el().w_full().h(82.).pixels(pixels));
         } else {
@@ -578,25 +778,225 @@ fn library(s: &State) -> El {
     col()
         .w(224.)
         .min_h(0.)
-        .padding(14.)
-        .gap(14.)
+        .padding(10.)
+        .gap(8.)
         .fill(color("#141414"))
         .child(label("MEDIA LIBRARY"))
+        .child(
+            row()
+                .gap(6.)
+                .child(button("new-project", "New", |s, _| {
+                    s.project_name = TextEdit::new("Untitled");
+                    s.project_aspect = "auto".into();
+                    s.project_fps = "30".into();
+                    s.modal = "new-project".into();
+                }))
+                .child(button("recent-projects", "Recent", |s, _| {
+                    s.modal = "recent".into()
+                })),
+        )
         .child(muted(format!(
-            "{} assets · click to place",
+            "{} assets · drag or click",
             arr(&s.timeline()["assets"]).len()
         )))
         .child(
-            el().grow(1.)
+            el().key("media-scroll").grow(1.)
                 .min_h(0.)
                 .w_full()
                 .scroll(Default::default())
                 .child(list),
         )
-        .child(muted(
-            "[ + ] Drop files anywhere\nVideo / audio / images / SRT",
-        ))
-        .child(button("library-import", "Browse files…", import))
+        .child(if arr(&s.timeline()["assets"]).is_empty(){muted("[ + ] Drop video / audio / images / SRT")}else{el()})
+        .child(if arr(&s.timeline()["assets"]).is_empty(){button("library-import", "Browse files…", import)}else{el()})
+        .child(if s.data["preparingPreview"]==true||s.data["preparationStopped"]==true {button("proxy-control",if s.data["preparingPreview"]==true{"Cancel preparation"}else{"Resume preparation"},|s,_|s.send(json!({"action":if s.data["preparingPreview"]==true{"cancel_preparation"}else{"prepare_preview"}})))}else{el()})
+}
+fn adjust_layer(s: &mut State, field: &str, delta: f64) {
+    if let Some(c) = s.selected() {
+        let at = num(&s.timeline()["playheadMs"]);
+        let mut pose = layers::pose(&c, at);
+        let value = num(&pose[field]) + delta;
+        pose[field] = json!(if field == "scale" {
+            value.clamp(0.01, 8.)
+        } else if field == "opacity" {
+            value.clamp(0., 1.)
+        } else {
+            value
+        });
+        s.edit(layers::command(&c, at, pose, false));
+    }
+}
+fn preview_gesture(s: &mut State, d: &mut Drag) {
+    let at = num(&s.timeline()["playheadMs"]);
+    let nx = d.x as f64 / d.w.max(1.) as f64;
+    let ny = d.y as f64 / d.h.max(1.) as f64;
+    if d.phase == Phase::Down {
+        s.layer_drag = None;
+        s.layer_ghost = None;
+        let t = s.timeline();
+        let mut hit: Option<(String, Value, layers::Rect)> = None;
+        if !arr(&t["tracks"])
+            .iter()
+            .any(|t| t["id"] == "T1" && (t["muted"] == true || t["locked"] == true))
+        {
+            for c in arr(&t["captions"]).iter().rev() {
+                if at < num(&c["startMs"]) || at >= num(&c["endMs"]) {
+                    continue;
+                }
+                let r = layers::text_rect(c, &t["settings"]);
+                if r.contains(nx, ny, d.w as f64, d.h as f64) {
+                    hit = Some((
+                        string(&c["id"]),
+                        json!({"kind":"text","entity":c,"pose":{"x":r.x,"y":r.y,"fontSize":layers::number(&c["fontSize"],59.4),"maxWidth":layers::number(&c["maxWidth"],0.8)}}),
+                        r,
+                    ));
+                    break;
+                }
+            }
+        }
+        if hit.is_none() {
+            'tracks: for track in arr(&t["tracks"]) {
+                if track["muted"] == true
+                    || track["locked"] == true
+                    || track["id"] == "T1"
+                    || track["kind"] == "audio"
+                {
+                    continue;
+                }
+                let mut clips = arr(&t["clips"]);
+                clips.sort_by(|a, b| {
+                    num(&b["timelineStartMs"]).total_cmp(&num(&a["timelineStartMs"]))
+                });
+                for c in clips.iter().filter(|c| c["trackId"] == track["id"]) {
+                    if at < num(&c["timelineStartMs"])
+                        || at >= num(&c["timelineStartMs"]) + num(&c["durationMs"])
+                    {
+                        continue;
+                    }
+                    if let Some(asset) = arr(&t["assets"]).iter().find(|a| a["id"] == c["assetId"])
+                    {
+                        if asset["kind"] == "audio" {
+                            continue;
+                        }
+                        let pose = layers::pose(c, at);
+                        if num(&pose["opacity"]) <= 0. {
+                            continue;
+                        }
+                        let r = layers::rect(c, asset, &t["settings"], at, None);
+                        if r.contains(nx, ny, d.w as f64, d.h as f64) {
+                            hit = Some((
+                                string(&c["id"]),
+                                json!({"kind":"clip","entity":c,"pose":pose}),
+                                r,
+                            ));
+                            break 'tracks;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((id, mut base, r)) = hit {
+            let resize = ((nx - (r.x + r.w / 2.)) * d.w as f64).abs() < 18.
+                && ((ny - (r.y + r.h / 2.)) * d.h as f64).abs() < 18.;
+            base["rect"] = json!({"w":r.w,"h":r.h});
+            s.layer_ghost = Some(base["pose"].clone());
+            if base["kind"] == "text" {
+                s.selected_caption = id.clone();
+                s.selection.clear();
+                s.send(json!({"action":"select","clipId":""}));
+            } else {
+                s.selected_caption.clear();
+                s.selection = vec![id.clone()];
+                s.send(json!({"action":"select","clipId":id,"clipIds":s.selection}));
+            }
+            s.layer_drag = Some((id, base, resize));
+        } else {
+            s.selected_caption.clear();
+            s.selection.clear();
+            s.send(json!({"action":"select","clipId":""}));
+        }
+        return;
+    }
+    let Some((id, base, resize)) = s.layer_drag.clone() else {
+        return;
+    };
+    if d.phase == Phase::Up && d.cancelled() {
+        s.send(json!({"action":"cancel_preview"}));
+        s.layer_drag = None;
+        s.layer_ghost = None;
+        return;
+    }
+    let moved = d.dx.abs() > 2. || d.dy.abs() > 2.;
+    if moved {
+        let mut pose = base["pose"].clone();
+        let text = base["kind"] == "text";
+        if resize {
+            let factor = (1.
+                + 0.5
+                    * (d.dx as f64 / (num(&base["rect"]["w"]) * d.w as f64).max(1.)
+                        + d.dy as f64 / (num(&base["rect"]["h"]) * d.h as f64).max(1.)))
+            .max(0.01);
+            let field = if text { "fontSize" } else { "scale" };
+            pose[field] = json!(
+                (num(&base["pose"][field]) * factor)
+                    .clamp(if text { 8. } else { 0.01 }, if text { 300. } else { 8. })
+            );
+        } else {
+            let mut x = num(&base["pose"]["x"]) + d.dx as f64 / d.w.max(1.) as f64;
+            let mut y = num(&base["pose"]["y"]) + d.dy as f64 / d.h.max(1.) as f64;
+            if s.snap {
+                if (x - 0.5).abs() * (d.w as f64) < 8. {
+                    x = 0.5;
+                }
+                if (y - 0.5).abs() * (d.h as f64) < 8. {
+                    y = 0.5;
+                }
+            }
+            pose["x"] = json!(x.clamp(if text { 0. } else { -2. }, if text { 1. } else { 3. }));
+            pose["y"] = json!(y.clamp(if text { 0. } else { -2. }, if text { 1. } else { 3. }));
+        }
+        let command = if text {
+            json!({"type":"UPDATE_CAPTION","id":id,"props":pose})
+        } else {
+            layers::command(&base["entity"], at, pose.clone(), false)
+        };
+        s.layer_ghost = Some(pose);
+        s.send(json!({"action":"preview_edit","command":command}));
+    }
+    if d.phase == Phase::Up {
+        if moved {
+            s.send(json!({"action":"commit_preview"}));
+        }
+        s.layer_drag = None;
+        s.layer_ghost = None;
+    }
+}
+fn library_gesture(s: &mut State, d: &mut Drag, id: &str) {
+    s.drag_point = d.window_point();
+    match d.phase {
+        Phase::Down => s.library_drag = id.into(),
+        Phase::Move => {}
+        Phase::Up => {
+            if !d.cancelled() && (d.dx.abs() > 5. || d.dy.abs() > 5.) {
+                let point = d.window_point();
+                let viewport = s.hit_rects.get("timeline-viewport").copied();
+                if viewport.is_some_and(|r| {
+                    point[0] >= r[0]
+                        && point[0] <= r[0] + r[2]
+                        && point[1] >= r[1]
+                        && point[1] <= r[1] + r[3]
+                }) {
+                    if let Some((key, r)) = s.hit_rects.iter().find(|(key, r)| {
+                        key.starts_with("lane-") && point[1] >= r[1] && point[1] <= r[1] + r[3]
+                    }) {
+                        let track = key.trim_start_matches("lane-").to_string();
+                        let time = ((point[0] - r[0]) * 20. / s.zoom).max(0.).round();
+                        s.edit(json!({"type":"ADD_CLIP","assetId":id,"trackId":track,"timelineStartMs":time}));
+                    }
+                }
+            }
+            s.library_drag.clear();
+        }
+    }
 }
 fn viewer(s: &State) -> El {
     let t = s.timeline();
@@ -609,7 +1009,12 @@ fn viewer(s: &State) -> El {
         .key("preview-image")
         .aspect_fit(aspect)
         .pixels(&s.pixels)
-        .fill(color("#080808"));
+        .fill(color("#080808"))
+        .cursor(Cursor::Move)
+        .on_layout(|s: &mut State, r| {
+            s.hit_rects.insert("preview-image".into(), r);
+        })
+        .on_drag(|s: &mut State, d: &mut Drag, _| preview_gesture(s, d));
     if arr(&t["assets"]).is_empty() {
         image = image.child(
             col()
@@ -624,6 +1029,75 @@ fn viewer(s: &State) -> El {
                 )
                 .child(muted("Drop a video here. Trim it. Tell your story."))
                 .child(primary("empty-import", "+ Import media", import)),
+        );
+    }
+    let bounds = s
+        .hit_rects
+        .get("preview-image")
+        .copied()
+        .unwrap_or([0., 0., 480., 270.]);
+    if s.safe_areas {
+        image = image.child(
+            el().absolute(bounds[2] * 0.1, bounds[3] * 0.1)
+                .size(bounds[2] * 0.8, bounds[3] * 0.8)
+                .border(1., color("#888888").alpha(0.3)),
+        );
+    }
+    let selected_rect = if !s.selected_caption.is_empty() {
+        arr(&t["captions"])
+            .iter()
+            .find(|c| {
+                c["id"] == s.selected_caption
+                    && num(&c["startMs"]) <= num(&t["playheadMs"])
+                    && num(&c["endMs"]) > num(&t["playheadMs"])
+            })
+            .map(|c| {
+                let mut c = c.clone();
+                if let Some(p) = &s.layer_ghost {
+                    c["x"] = p["x"].clone();
+                    c["y"] = p["y"].clone();
+                }
+                layers::text_rect(&c, &t["settings"])
+            })
+    } else {
+        s.selected()
+            .filter(|c| {
+                num(&c["timelineStartMs"]) <= num(&t["playheadMs"])
+                    && num(&c["timelineStartMs"]) + num(&c["durationMs"]) > num(&t["playheadMs"])
+                    && !arr(&t["tracks"]).iter().any(|track| {
+                        track["id"] == c["trackId"]
+                            && (track["kind"] == "audio" || track["muted"] == true)
+                    })
+            })
+            .and_then(|c| {
+                arr(&t["assets"])
+                    .iter()
+                    .find(|a| a["id"] == c["assetId"])
+                    .map(|a| {
+                        layers::rect(
+                            &c,
+                            a,
+                            &t["settings"],
+                            num(&t["playheadMs"]),
+                            s.layer_ghost.as_ref(),
+                        )
+                    })
+            })
+    };
+    if let Some(r) = selected_rect {
+        let (w, h) = (r.w as f32 * bounds[2], r.h as f32 * bounds[3]);
+        image = image.child(
+            el().absolute(
+                (r.x as f32 - r.w as f32 / 2.) * bounds[2],
+                (r.y as f32 - r.h as f32 / 2.) * bounds[3],
+            )
+            .size(w, h)
+            .border(1., color("#eeeeee"))
+            .child(
+                el().absolute(w - 7., h - 7.)
+                    .size(14., 14.)
+                    .fill(color("#eeeeee")),
+            ),
         );
     }
     let at = num(&t["playheadMs"]);
@@ -677,8 +1151,17 @@ fn viewer(s: &State) -> El {
         .child(
             row()
                 .w_full()
-                .child(muted("PROGRAM MONITOR"))
+                .child(muted("PREVIEW / DRAG TO POSITION"))
                 .child(el().grow(1.))
+                .child(button(
+                    "safe-areas",
+                    if s.safe_areas {
+                        "Guides on"
+                    } else {
+                        "Guides off"
+                    },
+                    |s, _| s.safe_areas = !s.safe_areas,
+                ))
                 .child(muted(format!(
                     "{} × {}   {} fps",
                     num(&t["settings"]["width"]),
@@ -806,7 +1289,25 @@ fn volume_slider(s: &State, c: &Value) -> El {
 }
 fn inspector(s: &State) -> El {
     let mut content = col().gap(12.).w_full();
-    if let Some(c) = s.selected() {
+    if let Some(c) = arr(&s.timeline()["captions"])
+        .into_iter()
+        .find(|c| c["id"] == s.selected_caption)
+    {
+        let cap = c.clone();
+        let id = string(&c["id"]);
+        content = content
+            .child(label("TEXT LAYER"))
+            .child(label(string(&c["text"])))
+            .child(muted("Drag the text in Preview to place it."))
+            .child(button(
+                "edit-selected-caption",
+                "Edit text & style",
+                move |s, _| s.caption_open(Some(&cap)),
+            ))
+            .child(button("center-caption", "Center text", move |s, _| {
+                s.edit(json!({"type":"UPDATE_CAPTION","id":id,"props":{"x":0.5,"y":0.5}}))
+            }));
+    } else if let Some(c) = s.selected() {
         let id = string(&c["id"]);
         let delete = id.clone();
         let detect = id.clone();
@@ -829,6 +1330,78 @@ fn inspector(s: &State) -> El {
  .child(button("trim-out","Trim end to playhead",move|s,_|s.edit(json!({"type":"TRIM_OUT","clipId":trim_out,"timeMs":s.timeline()["playheadMs"]}))))
  .child(button("detect","Find silent sections",move|s,_|s.send(json!({"action":"detect","clipId":detect}))))
  .child(button("ripple-delete","Ripple delete",move|s,_|s.edit(json!({"type":"RIPPLE_DELETE","clipId":delete}))));
+        content = content
+            .child(muted("LAYER / DRAG IN PREVIEW"))
+            .child(
+                row()
+                    .gap(6.)
+                    .child(button("fit-contain", "Fit", |s, _| {
+                        s.props(json!({"fit":"contain"}))
+                    }))
+                    .child(button("fit-cover", "Fill", |s, _| {
+                        s.props(json!({"fit":"cover"}))
+                    })),
+            )
+            .child(
+                row()
+                    .gap(6.)
+                    .child(button("layer-smaller", "Size -", |s, _| {
+                        adjust_layer(s, "scale", -0.1)
+                    }))
+                    .child(button("layer-bigger", "Size +", |s, _| {
+                        adjust_layer(s, "scale", 0.1)
+                    })),
+            )
+            .child(
+                row()
+                    .gap(6.)
+                    .child(button("rotate-left", "Rotate -", |s, _| {
+                        adjust_layer(s, "rotation", -15.)
+                    }))
+                    .child(button("rotate-right", "Rotate +", |s, _| {
+                        adjust_layer(s, "rotation", 15.)
+                    })),
+            )
+            .child(button("center-layer", "Center layer", |s, _| {
+                if let Some(c) = s.selected() {
+                    let mut pose = layers::pose(&c, num(&s.timeline()["playheadMs"]));
+                    pose["x"] = json!(0.5);
+                    pose["y"] = json!(0.5);
+                    s.edit(layers::command(
+                        &c,
+                        num(&s.timeline()["playheadMs"]),
+                        pose,
+                        false,
+                    ));
+                }
+            }))
+            .child(button("add-keyframe", "Add keyframe here", |s, _| {
+                if let Some(c) = s.selected() {
+                    let at = num(&s.timeline()["playheadMs"]);
+                    s.edit(layers::command(&c, at, layers::pose(&c, at), true));
+                }
+            }));
+        content=content.child(button("detach-audio","Detach audio",|s,_|{detach_audio(s)}))
+            .child(property("audio-fade-in","Audio fade in (ms)",num(&c["audioFadeInMs"]),250.,0.,num(&c["durationMs"]),"audioFadeInMs"))
+            .child(property("audio-fade-out","Audio fade out (ms)",num(&c["audioFadeOutMs"]),250.,0.,num(&c["durationMs"]),"audioFadeOutMs"))
+            .child(button("dissolve","Dissolve from previous clip",|s,_|{if let Some(c)=s.selected(){s.edit(json!({"type":"SET_DISSOLVE","clipId":c["id"],"durationMs":if c["transitionIn"]["type"]=="dissolve"{0}else{300}}));}}))
+            .child(button("clear-animation","Freeze animation here",|s,_|{if let Some(c)=s.selected(){s.props(json!({"transform":layers::pose(&c,num(&s.timeline()["playheadMs"])),"keyframes":[]}));}}))
+            .child(row().gap(6.).child(button("opacity-less","Opacity -",|s,_|adjust_layer(s,"opacity",-0.1))).child(button("opacity-more","Opacity +",|s,_|adjust_layer(s,"opacity",0.1))));
+        for edge in ["left", "top", "right", "bottom"] {
+            let less = edge.to_string();
+            let more = edge.to_string();
+            content = content.child(
+                row()
+                    .gap(5.)
+                    .child(muted(format!("Crop {edge}")).grow(1.))
+                    .child(button(format!("crop-{edge}-minus"), "-", move |s, _| {
+                        adjust_crop(s, &less, -0.05)
+                    }))
+                    .child(button(format!("crop-{edge}-plus"), "+", move |s, _| {
+                        adjust_crop(s, &more, 0.05)
+                    })),
+            );
+        }
         content = content
             .child(muted("FRAMING & MOTION"))
             .child(nested_property(
@@ -903,9 +1476,16 @@ fn inspector(s: &State) -> El {
                 .scroll(Default::default())
                 .child(content),
         )
-        .child(button("add-caption", "Caption", |s, _| {
-            s.caption_open(None)
-        }))
+        .child(
+            row()
+                .gap(6.)
+                .child(button("add-caption", "Caption", |s, _| {
+                    s.caption_open(None)
+                }))
+                .child(button("auto-captions", "Auto captions", |s, _| {
+                    s.modal = "auto-captions".into()
+                })),
+        )
 }
 fn snap_time(s: &State, id: &str, wanted: f64, length: f64) -> (f64, Option<f64>) {
     let fps = num(&s.timeline()["settings"]["fps"]).max(1.);
@@ -915,7 +1495,10 @@ fn snap_time(s: &State, id: &str, wanted: f64, length: f64) -> (f64, Option<f64>
     if s.snap {
         let mut edges = vec![0., num(&s.timeline()["playheadMs"])];
         for c in arr(&s.timeline()["clips"]) {
-            if c["id"] != id {
+            if c["id"] != id
+                && !(s.selection.contains(&id.to_string())
+                    && s.selection.contains(&string(&c["id"])))
+            {
                 let a = num(&c["timelineStartMs"]);
                 edges.extend([a, a + num(&c["durationMs"])]);
             }
@@ -939,6 +1522,124 @@ fn snap_time(s: &State, id: &str, wanted: f64, length: f64) -> (f64, Option<f64>
     }
     (best.max(0.).round(), mark)
 }
+fn caption_gesture(s: &mut State, d: &mut Drag, caption: &Value, mode: &str) {
+    let id = string(&caption["id"]);
+    let start = num(&caption["startMs"]);
+    let end = num(&caption["endMs"]);
+    if d.phase == Phase::Down {
+        s.selected_caption = id.clone();
+        s.caption_drag = Some((id, start, end));
+        return;
+    }
+    let raw = d.dx as f64 / s.zoom as f64 * 20.;
+    let (at, mark) = snap_time(
+        s,
+        &id,
+        if mode == "end" {
+            end + raw
+        } else {
+            start + raw
+        },
+        if mode == "move" { end - start } else { 0. },
+    );
+    let (a, b) = if mode == "start" {
+        (at.min(end - 1.), end)
+    } else if mode == "end" {
+        (start, at.max(start + 1.))
+    } else {
+        (at, at + end - start)
+    };
+    s.caption_drag = Some((id.clone(), a, b));
+    s.snap_at = mark;
+    if d.phase == Phase::Up {
+        if !d.cancelled() && d.dx.abs() > 3. {
+            s.edit(json!({"type":"UPDATE_CAPTION","id":id,"props":{"startMs":a.round(),"endMs":b.round()}}));
+        }
+        s.caption_drag = None;
+        s.snap_at = None;
+    }
+}
+fn detach_audio(s: &mut State) {
+    if let Some(c) = s.selected() {
+        let t = s.timeline();
+        let start = num(&c["timelineStartMs"]);
+        let end = start + num(&c["durationMs"]);
+        let tracks = arr(&t["tracks"]);
+        let clips = arr(&t["clips"]);
+        if let Some(track) = tracks.iter().find(|tr| {
+            tr["kind"] == "audio"
+                && tr["locked"] != true
+                && !clips.iter().any(|o| {
+                    o["trackId"] == tr["id"]
+                        && num(&o["timelineStartMs"]) < end
+                        && num(&o["timelineStartMs"]) + num(&o["durationMs"]) > start
+                })
+        }) {
+            s.edit(json!({"type":"DETACH_AUDIO","clipId":c["id"],"trackId":track["id"]}));
+        } else {
+            let mut next = 1;
+            while tracks.iter().any(|tr| tr["id"] == format!("A{next}")) {
+                next += 1;
+            }
+            let id = format!("A{next}");
+            s.edit(json!({"type":"BATCH","commands":[{"type":"ADD_TRACK","track":{"id":id,"kind":"audio","muted":false,"locked":false}},{"type":"DETACH_AUDIO","clipId":c["id"],"trackId":id}]}));
+        }
+    }
+}
+fn adjust_crop(s: &mut State, edge: &str, delta: f64) {
+    if let Some(c) = s.selected() {
+        let at = num(&s.timeline()["playheadMs"]);
+        let mut pose = layers::pose(&c, at);
+        let opposite = match edge {
+            "left" => "right",
+            "right" => "left",
+            "top" => "bottom",
+            _ => "top",
+        };
+        let limit = 0.95 - num(&pose["crop"][opposite]);
+        pose["crop"][edge] = json!((num(&pose["crop"][edge]) + delta).clamp(0., limit.max(0.)));
+        s.edit(layers::command(&c, at, pose, false));
+    }
+}
+fn chosen_ids(s: &State) -> Vec<String> {
+    if !s.selection.is_empty() {
+        s.selection.clone()
+    } else {
+        s.selected()
+            .map(|c| vec![string(&c["id"])])
+            .unwrap_or_default()
+    }
+}
+fn select_clip(s: &mut State, id: &str, shift: bool) {
+    s.selected_caption.clear();
+    if shift {
+        if let Some(index) = s.selection.iter().position(|v| v == id) {
+            s.selection.remove(index);
+        } else {
+            s.selection.push(id.into());
+        }
+    } else if !s.selection.contains(&id.to_string()) {
+        s.selection = vec![id.into()];
+    }
+    let primary = if s.selection.contains(&id.to_string()) {
+        id.into()
+    } else {
+        s.selection.first().cloned().unwrap_or_default()
+    };
+    s.send(json!({"action":"select","clipId":primary,"clipIds":s.selection}));
+}
+fn add_track(s: &mut State, audio: bool) {
+    let prefix = if audio { 'A' } else { 'V' };
+    let mut n = if audio { 1 } else { 2 };
+    while arr(&s.timeline()["tracks"])
+        .iter()
+        .any(|t| t["id"] == format!("{prefix}{n}"))
+    {
+        n += 1;
+    }
+    s.edit(json!({"type":"ADD_TRACK","track":{"id":format!("{prefix}{n}"),"kind":if audio{"audio"}else{"overlay"},"muted":false,"locked":false}}));
+    s.modal.clear();
+}
 fn drag_clip(
     s: &mut State,
     d: &mut Drag,
@@ -952,7 +1653,8 @@ fn drag_clip(
         if s.data["playing"] == true {
             s.send(json!({"action":"play"}));
         }
-        s.send(json!({"action":"select","clipId":id}));
+        s.clip_down = Some(id.into());
+        select_clip(s, id, mode == "move" && d.press_mods().shift);
         s.drag = Some(id.into());
         s.drag_mode = mode.into();
         s.ghost = 0.;
@@ -1011,14 +1713,20 @@ fn drag_clip(
             }
         }
     } else {
-        if c["trackId"] == "V1" || c["trackId"] == "V2" {
-            let index = if c["trackId"] == "V2" { 0. } else { 1. };
-            s.drag_track = if (index + d.dy / 56.).round().clamp(0., 1.) == 0. {
-                "V2"
-            } else {
-                "V1"
+        if s.selection.len() < 2 {
+            let tracks = arr(&s.timeline()["tracks"])
+                .into_iter()
+                .filter(|t| {
+                    t["kind"] == "video"
+                        || t["kind"] == "overlay"
+                        || string(&t["id"]).starts_with('V')
+                })
+                .collect::<Vec<_>>();
+            if let Some(index) = tracks.iter().position(|t| t["id"] == c["trackId"]) {
+                let target = ((index as f32 + d.dy / 56.).round() as i32)
+                    .clamp(0, tracks.len() as i32 - 1) as usize;
+                s.drag_track = string(&tracks[target]["id"]);
             }
-            .into();
         }
         let mut others = arr(&s.timeline()["clips"])
             .into_iter()
@@ -1033,15 +1741,55 @@ fn drag_clip(
             }
         }
     }
+    if mode == "move" && s.selection.len() > 1 {
+        let clips = arr(&s.timeline()["clips"]);
+        let selected = clips
+            .iter()
+            .filter(|c| s.selection.contains(&string(&c["id"])))
+            .collect::<Vec<_>>();
+        let earliest = selected
+            .iter()
+            .map(|c| num(&c["timelineStartMs"]))
+            .fold(f64::INFINITY, f64::min);
+        let mut delta = (at - original).max(-earliest);
+        for _ in 0..=clips.len() {
+            let mut wanted = delta;
+            for c in &selected {
+                for o in clips.iter().filter(|o| {
+                    !s.selection.contains(&string(&o["id"])) && o["trackId"] == c["trackId"]
+                }) {
+                    let start = num(&c["timelineStartMs"]) + delta;
+                    let end = start + num(&c["durationMs"]);
+                    let other = num(&o["timelineStartMs"]);
+                    let other_end = other + num(&o["durationMs"]);
+                    if start < other_end && end > other {
+                        wanted = wanted.max(other_end - num(&c["timelineStartMs"]));
+                    }
+                }
+            }
+            if wanted == delta {
+                break;
+            }
+            delta = wanted;
+        }
+        at = original + delta;
+    }
     s.ghost = at - boundary;
     s.snap_at = mark.filter(|_| (at - boundary - raw).abs() <= 8. * 20. / s.zoom as f64);
     if d.phase == Phase::Up {
         if !d.cancelled() && (d.dx.abs() > 3. || d.dy.abs() > 20.) {
             if mode == "move" {
-                s.edit(json!({"type":"MOVE_CLIP","clipId":id,"timeMs":at,"trackId":s.drag_track,"snapMs":0}));
+                if s.selection.len() > 1 {
+                    s.edit(json!({"type":"MOVE_CLIPS","clipIds":s.selection,"deltaMs":s.ghost.round()}));
+                } else {
+                    s.edit(json!({"type":"MOVE_CLIP","clipId":id,"timeMs":at,"trackId":s.drag_track,"snapMs":0}));
+                }
             } else {
                 s.edit(json!({"type":mode,"clipId":id,"sourceMs":(source+s.ghost*speed).max(0.).round()}));
             }
+        }
+        if d.cancelled() || d.dx.abs() > 3. || d.dy.abs() > 20. {
+            s.clip_down = None;
         }
         s.drag = None;
         s.ghost = 0.;
@@ -1080,8 +1828,12 @@ fn timeline(s: &State) -> El {
     lanes = lanes.child(ruler);
     for (index, track) in arr(&t["tracks"]).iter().enumerate() {
         let tid = string(&track["id"]);
+        let watch = tid.clone();
         let mut lane = el()
             .key(format!("lane-{tid}"))
+            .on_layout(move |s: &mut State, r| {
+                s.hit_rects.insert(format!("lane-{watch}"), r);
+            })
             .w(width)
             .h(54.)
             .on_drag(|s: &mut State, d: &mut Drag, _| scrub(s, d))
@@ -1093,7 +1845,11 @@ fn timeline(s: &State) -> El {
             let source_in = num(&c["sourceInMs"]);
             let source_out = num(&c["sourceOutMs"]);
             let speed = num(&c["speed"]);
-            let dragging = s.drag.as_ref().map(|d| *d == id).unwrap_or(false);
+            let dragging = s
+                .drag
+                .as_ref()
+                .map(|d| *d == id || (s.drag_mode == "move" && s.selection.contains(&id)))
+                .unwrap_or(false);
             let shift = if dragging && s.drag_mode != "TRIM_OUT" {
                 s.ghost
             } else {
@@ -1108,7 +1864,8 @@ fn timeline(s: &State) -> El {
             };
             let x = ((start + shift).max(0.) as f32 * scale).max(0.);
             let w = ((duration + delta) as f32 * scale).max(18.);
-            let selected = t["selectedClipId"] == id;
+            let selected =
+                s.selection.contains(&id) || (s.selection.is_empty() && t["selectedClipId"] == id);
             let ai = arr(&t["lastAgentBatch"]).contains(&json!(id));
             let asset = arr(&t["assets"])
                 .into_iter()
@@ -1150,7 +1907,7 @@ fn timeline(s: &State) -> El {
                 .cursor(if dragging{Cursor::Grabbing}else{Cursor::Grab})
                 .help("Drag to move. Drag the bright edges to trim. Pull up/down to change video track.")
                 .on_press(move |s: &mut State, _: &mut Tx| {
-                    s.send(json!({"action":"select","clipId":press}))
+                    if s.clip_down.as_ref()==Some(&press){s.clip_down=None;}else{select_clip(s,&press,false);}
                 })
                 .on_drag(move |s: &mut State, d: &mut Drag, _| {
                     drag_clip(s, d, &body, "move", start, 0., speed)
@@ -1216,6 +1973,43 @@ fn timeline(s: &State) -> El {
                     }
                 }
             }
+            if !c["audioDetached"].as_bool().unwrap_or(false)
+                && arr(&t["assets"])
+                    .iter()
+                    .any(|a| a["id"] == c["assetId"] && a["hasAudio"] == true)
+            {
+                for (field, key, x0) in [
+                    ("audioFadeInMs", format!("audio-fade-in-{id}"), true),
+                    ("audioFadeOutMs", format!("audio-fade-out-{id}"), false),
+                ] {
+                    let original_fade = num(&c[field]);
+                    let value = s
+                        .slider
+                        .as_ref()
+                        .filter(|(name, _)| name == &key)
+                        .map(|(_, v)| *v)
+                        .unwrap_or(num(&c[field]))
+                        .min(duration);
+                    let width = (value as f32 * scale).min((w - 20.).max(0.));
+                    let x = if x0 { 10. + width } else { w - 10. - width };
+                    let clip_id = id.clone();
+                    for bar in 0..10 {
+                        let fraction = bar as f32 / 10.;
+                        let bx = if x0 {
+                            10. + width * fraction
+                        } else {
+                            w - 10. - width * fraction
+                        };
+                        clip = clip.child(
+                            el().absolute(bx, 28.)
+                                .size((width / 10.).max(1.), (1. - fraction) * 16.)
+                                .fill(color("#eeeeee").alpha(0.18)),
+                        );
+                    }
+                    clip=clip.child(el().key(key.clone()).absolute(x-5.,32.).size(10.,12.).fill(color("#cccccc")).cursor(Cursor::ResizeEw).help(if x0{"Drag audio fade in"}else{"Drag audio fade out"})
+                        .on_drag(move|s:&mut State,d:&mut Drag,_|{let delta=d.dx as f64/s.zoom as f64*20.*if x0{1.}else{-1.};let v=(original_fade+delta).clamp(0.,duration).round();if d.phase==Phase::Up{if !d.cancelled(){s.edit(json!({"type":"UPDATE_CLIP_PROPS","clipId":clip_id,"props":{field:v}}));}s.slider=None;}else{s.slider=Some((key.clone(),v));}}));
+                }
+            }
             if dragging && s.drag_mode == "move" && s.drag_track != tid {
                 clip = clip
                     .border(2., color("#ffffff"))
@@ -1226,6 +2020,17 @@ fn timeline(s: &State) -> El {
         if tid == "T1" {
             for c in arr(&t["captions"]) {
                 let cp = c.clone();
+                let moving = c.clone();
+                let left = c.clone();
+                let right = c.clone();
+                let id = string(&c["id"]);
+                let (start, end) = s
+                    .caption_drag
+                    .as_ref()
+                    .filter(|(drag, _, _)| drag == &id)
+                    .map(|(_, a, b)| (*a, *b))
+                    .unwrap_or((num(&c["startMs"]), num(&c["endMs"])));
+                let w = ((end - start) as f32 * scale).max(24.);
                 let ai = arr(&t["lastAgentBatch"]).contains(&c["id"]);
                 lane = lane.child(
                     button(
@@ -1233,12 +2038,32 @@ fn timeline(s: &State) -> El {
                         format!("{}{}", if ai { "[AI] " } else { "" }, string(&c["text"])),
                         move |s, _| s.caption_open(Some(&cp)),
                     )
-                    .absolute(num(&c["startMs"]) as f32 * scale, 4.)
-                    .size(
-                        ((num(&c["endMs"]) - num(&c["startMs"])) as f32 * scale).max(24.),
-                        46.,
+                    .on_drag(move |s: &mut State, d: &mut Drag, _| {
+                        caption_gesture(s, d, &moving, "move")
+                    })
+                    .absolute(start as f32 * scale, 4.)
+                    .size(w, 46.)
+                    .fill(color("#393939"))
+                    .border(
+                        if s.selected_caption == id { 2. } else { 0. },
+                        color("#cccccc"),
                     )
-                    .fill(color("#393939")),
+                    .child(
+                        el().absolute(0., 0.)
+                            .size(7., 46.)
+                            .cursor(Cursor::ResizeEw)
+                            .on_drag(move |s: &mut State, d: &mut Drag, _| {
+                                caption_gesture(s, d, &left, "start")
+                            }),
+                    )
+                    .child(
+                        el().absolute(w - 7., 0.)
+                            .size(7., 46.)
+                            .cursor(Cursor::ResizeEw)
+                            .on_drag(move |s: &mut State, d: &mut Drag, _| {
+                                caption_gesture(s, d, &right, "end")
+                            }),
+                    ),
                 );
             }
         }
@@ -1316,7 +2141,14 @@ fn timeline(s: &State) -> El {
                 s.edit(json!({"type":"DELETE_CLIP","clipId":c["id"]}));
             }
         }));
-    if !arr(&t["lastAgentBatch"]).is_empty() {
+    tools = tools
+        .child(button("edit-menu", "Edit", |s, _| {
+            s.modal = "edit-menu".into()
+        }))
+        .child(button("layers-menu", "Layers", |s, _| {
+            s.modal = "layers-menu".into()
+        }));
+    if !arr(&t["lastAgentBatch"]).is_empty() || t["hasAgentBatch"] == true {
         tools = tools
             .child(button("accept-agent", "Accept AI", |s, _| {
                 s.edit(json!({"type":"ACCEPT_AGENT_BATCH"}))
@@ -1332,11 +2164,16 @@ fn timeline(s: &State) -> El {
         .fill(color("#101010"))
         .child(tools)
         .child(
-            row()
-                .grow(1.)
-                .min_h(0.)
-                .child(heads)
-                .child(el().grow(1.).min_w(0.).h(254.).scroll_x().child(lanes)),
+            row().grow(1.).min_h(0.).child(heads).child(
+                el().grow(1.)
+                    .min_w(0.)
+                    .h(28. + arr(&t["tracks"]).len() as f32 * 56.)
+                    .scroll_x()
+                    .on_layout(|s: &mut State, r| {
+                        s.hit_rects.insert("timeline-viewport".into(), r);
+                    })
+                    .child(lanes),
+            ),
         )
 }
 fn field(key: &str, title: &str, value: &TextEdit, edit: fn(&mut State) -> &mut TextEdit) -> El {
@@ -1406,6 +2243,16 @@ fn overlay(s: &State) -> Option<El> {
                             )),
                     )
                     .child(
+                        row()
+                            .gap(12.)
+                            .child(field("caption-font", "Font size", &s.caption_font, |s| {
+                                &mut s.caption_font
+                            }))
+                            .child(field("caption-width", "Width (%)", &s.caption_width, |s| {
+                                &mut s.caption_width
+                            })),
+                    )
+                    .child(
                         row().gap(5.).children(
                             ["bold-box", "minimal", "accent-highlight"]
                                 .into_iter()
@@ -1433,7 +2280,10 @@ fn overlay(s: &State) -> Option<El> {
                                         if s.caption_position == p { "✓ " } else { "" },
                                         p
                                     ),
-                                    move |s, _| s.caption_position = p.into(),
+                                    move |s, _| {
+                                        s.caption_position = p.into();
+                                        s.caption_reset_position = true;
+                                    },
                                 )
                             })),
                     )
@@ -1452,15 +2302,177 @@ fn overlay(s: &State) -> Option<El> {
                     }));
                 }
             }
+            "auto-captions" => {
+                panel=panel.child(label("AUTOMATIC CAPTIONS"))
+                    .child(muted("Add editable captions to the selected clip. Speech stays on this computer."))
+                    .child(muted("Spoken language"));
+                for choices in [
+                    [
+                        ("auto", "Auto"),
+                        ("en", "English"),
+                        ("hi", "Hindi"),
+                        ("es", "Spanish"),
+                    ],
+                    [
+                        ("fr", "French"),
+                        ("de", "German"),
+                        ("ja", "Japanese"),
+                        ("zh", "Chinese"),
+                    ],
+                ] {
+                    panel = panel.child(row().gap(5.).children(choices.into_iter().map(
+                        |(value, title)| {
+                            button(
+                                format!("caption-language-{value}"),
+                                format!(
+                                    "{} {title}",
+                                    if s.caption_language == value { "*" } else { "" }
+                                ),
+                                move |s, _| s.caption_language = value.into(),
+                            )
+                            .px(8.)
+                        },
+                    )));
+                }
+                if s.data["captionModelReady"] != true {
+                    panel = panel.child(muted(
+                        "Local caption model missing. Install the full Windows package.",
+                    ));
+                }
+                panel=panel.child(row().gap(8.).child(button("cancel","Cancel",|s,_|s.modal.clear())).child(primary("generate-captions","Generate captions",|s,_|{s.send(json!({"action":"auto_caption","clipId":s.timeline()["selectedClipId"],"args":{"language":s.caption_language}}));s.modal.clear();}).disabled(s.data["captionModelReady"]!=true||s.selected().is_none())));
+            }
+            "edit-menu" => {
+                panel = panel
+                    .child(label("CLIP ACTIONS"))
+                    .child(button("copy-clips", "Copy / Ctrl+C", |s, _| {
+                        s.send(json!({"action":"copy","clipIds":chosen_ids(s)}));
+                        s.modal.clear();
+                    }))
+                    .child(button(
+                        "paste-clips",
+                        "Paste at playhead / Ctrl+V",
+                        |s, _| {
+                            s.send(json!({"action":"paste"}));
+                            s.modal.clear();
+                        },
+                    ))
+                    .child(button("duplicate-clips", "Duplicate / Ctrl+D", |s, _| {
+                        s.edit(json!({"type":"DUPLICATE_CLIPS","clipIds":chosen_ids(s)}));
+                        s.modal.clear();
+                    }))
+                    .child(button("select-all-clips", "Select all / Ctrl+A", |s, _| {
+                        s.selection = arr(&s.timeline()["clips"])
+                            .iter()
+                            .map(|c| string(&c["id"]))
+                            .collect();
+                        let primary = s.selection.first().cloned().unwrap_or_default();
+                        s.send(json!({"action":"select","clipId":primary,"clipIds":s.selection}));
+                        s.modal.clear();
+                    }))
+                    .child(button("cancel", "Close", |s, _| s.modal.clear()));
+            }
+            "layers-menu" => {
+                panel = panel
+                    .gap(8.)
+                    .max_h(540.)
+                    .scroll(Default::default())
+                    .child(label("LAYERS & TRACKS"))
+                    .child(
+                        row()
+                            .gap(8.)
+                            .child(button("new-video-track", "+ Video layer", |s, _| {
+                                add_track(s, false)
+                            }))
+                            .child(button("new-audio-track", "+ Audio track", |s, _| {
+                                add_track(s, true)
+                            })),
+                    );
+                let at = num(&s.timeline()["playheadMs"]);
+                for c in arr(&s.timeline()["clips"]) {
+                    if at >= num(&c["timelineStartMs"])
+                        && at < num(&c["timelineStartMs"]) + num(&c["durationMs"])
+                    {
+                        let id = string(&c["id"]);
+                        let title = arr(&s.timeline()["assets"])
+                            .iter()
+                            .find(|a| a["id"] == c["assetId"])
+                            .map(|a| name(a["path"].as_str().unwrap_or("Clip")))
+                            .unwrap_or(id.clone());
+                        panel = panel.child(button(
+                            format!("choose-{id}"),
+                            format!("{} / {title}", string(&c["trackId"])),
+                            move |s, _| {
+                                select_clip(s, &id, false);
+                                s.modal.clear();
+                            },
+                        ));
+                    }
+                }
+                for c in arr(&s.timeline()["captions"]) {
+                    if at >= num(&c["startMs"]) && at < num(&c["endMs"]) {
+                        let id = string(&c["id"]);
+                        panel = panel.child(button(
+                            format!("choose-{id}"),
+                            format!("Text / {}", string(&c["text"])),
+                            move |s, _| {
+                                s.selected_caption = id.clone();
+                                s.modal.clear();
+                            },
+                        ));
+                    }
+                }
+                panel = panel.child(button("cancel", "Close", |s, _| s.modal.clear()));
+            }
+            "new-project" | "project" => {
+                let creating = s.modal == "new-project";
+                panel=panel.child(label(if creating{"NEW PROJECT"}else{"PROJECT SETTINGS"}))
+                    .child(field("project-name","Project name",&s.project_name,|s|&mut s.project_name))
+                    .child(row().gap(6.).children([("auto","Match first video"),("16:9","Landscape"),("9:16","Portrait")].into_iter().map(|(aspect,title)|button(format!("canvas-{aspect}"),format!("{} {title}",if s.project_aspect==aspect{"[x]"}else{"[ ]"}),move|s,_|s.project_aspect=aspect.into()))))
+                    .child(row().gap(6.).children(["24","25","29.97","30","60"].into_iter().map(|fps|button(format!("project-fps-{fps}"),format!("{} {fps}fps",if s.project_fps==fps{"*"}else{""}),move|s,_|s.project_fps=fps.into()))))
+                    .child(muted(if creating{"Your current project stays open."}else{"Layers keep their proportions when the canvas changes."}))
+                    .child(row().gap(8.).child(button("cancel","Cancel",|s,_|s.modal.clear())).child(primary("project-confirm",if creating{"Choose location & create"}else{"Apply settings"},move|s,tx|{
+                        if creating{new_project_file(s,tx);}else{
+                            let portrait=s.project_aspect=="9:16";let fps=s.project_fps.parse::<f64>().unwrap_or(30.);
+                            s.edit(json!({"type":"UPDATE_PROJECT","name":s.project_name.text,"settings":{"aspect":if portrait{"9:16"}else{"16:9"},"width":if portrait{1080}else{1920},"height":if portrait{1920}else{1080},"fps":fps,"autoAspect":s.project_aspect=="auto"}}));s.modal.clear();
+                        }
+                    })));
+            }
+            "recent" => {
+                panel = panel.child(label("RECENT PROJECTS"));
+                let projects = arr(&s.data["recentProjects"]);
+                if projects.is_empty() {
+                    panel = panel.child(muted("Saved projects will appear here."));
+                }
+                for project in projects {
+                    let path = string(&project["path"]);
+                    panel = panel.child(button(
+                        format!("recent-{path}"),
+                        string(&project["name"]),
+                        move |s, _| {
+                            open_window(s, &path);
+                            s.modal.clear();
+                        },
+                    ));
+                }
+                panel = panel.child(button("cancel", "Close", |s, _| s.modal.clear()));
+            }
             "export" => {
-                panel=panel.child(label("EXPORT / MP4"))
+                panel=panel.gap(8.).padding(16.).w(560.).max_h(580.).scroll(Default::default()).child(label("EXPORT / MP4"))
                     .child(muted(s.pending_path.clone().unwrap_or_default()))
                     .child(muted("Framing"))
                     .child(row().gap(8.).children([("16:9","Landscape"),("9:16","Vertical")].into_iter().map(|(aspect,title)|button(format!("export-{aspect}"),format!("{} {title}",if s.export_aspect==aspect{"[x]"}else{"[ ]"}),move|s,_|s.export_aspect=aspect.into()))))
+                    .child(muted("Resolution"))
+                    .child(row().gap(5.).children(["project","720","1080","2160"].into_iter().map(|value|button(format!("export-resolution-{value}"),format!("{} {}",if s.export_resolution==value{"[x]"}else{"[ ]"},if value=="project"{"Project"}else{value}),move|s,_|s.export_resolution=value.into()).px(8.))))
+                    .child(muted("Frame rate"))
+                    .child(row().gap(5.).children(["project","24","29.97","30","60"].into_iter().map(|value|button(format!("export-fps-{value}"),format!("{} {}",if s.export_fps==value{"*"}else{""},value),move|s,_|s.export_fps=value.into()).px(8.))))
+                    .child(muted("Quality"))
+                    .child(row().gap(5.).children([("small","Smaller file"),("standard","Standard"),("high","High")].into_iter().map(|(value,title)|button(format!("export-quality-{value}"),format!("{} {title}",if s.export_quality==value{"[x]"}else{"[ ]"}),move|s,_|s.export_quality=value.into()).px(8.))))
                     .child(muted("Encoder"))
                     .child(row().gap(8.).children([("auto","Fast / GPU"),("software","Compatible / CPU")].into_iter().map(|(preset,title)|button(format!("preset-{preset}"),format!("{} {title}",if s.export_preset==preset{"[x]"}else{"[ ]"}),move|s,_|s.export_preset=preset.into()))))
-                    .child(muted("Uses project resolution and frame rate. The chosen file may be replaced."))
-                    .child(row().gap(8.).child(button("cancel","Cancel",|s,_|s.modal.clear())).child(primary("export-confirm","Render video",|s,_|{if let Some(p)=s.pending_path.take(){s.send(json!({"action":"export","path":p,"overwrite":true,"args":{"aspect":s.export_aspect,"preset":s.export_preset}}));}s.modal.clear();})));
+                    .child(muted(export_estimate(s))).child(muted("The chosen output file may be replaced."))
+                    .child(row().gap(8.).child(button("cancel","Cancel",|s,_|s.modal.clear())).child(primary("export-confirm","Render video",|s,_|{if let Some(p)=s.pending_path.take(){let mut args=json!({"aspect":s.export_aspect,"preset":s.export_preset,"quality":s.export_quality});
+                                if let Ok(value)=s.export_resolution.parse::<u32>(){args["resolution"]=json!(value);}if let Ok(value)=s.export_fps.parse::<f64>(){args["fps"]=json!(value);}
+                                s.send(json!({"action":"export","path":p,"overwrite":true,"args":args}));}s.modal.clear();})));
             }
             "open" => {
                 panel = panel
@@ -1578,6 +2590,32 @@ fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
+    if k.is_command('c') {
+        s.send(json!({"action":"copy","clipIds":chosen_ids(s)}));
+        return true;
+    }
+    if k.is_command('v') {
+        s.send(json!({"action":"paste"}));
+        return true;
+    }
+    if k.is_command('d') {
+        s.edit(json!({"type":"DUPLICATE_CLIPS","clipIds":chosen_ids(s)}));
+        return true;
+    }
+    if k.is_command('a') {
+        s.selection = arr(&s.timeline()["clips"])
+            .iter()
+            .map(|c| string(&c["id"]))
+            .collect();
+        s.send(json!({"action":"select","clipId":s.selection.first().cloned().unwrap_or_default(),"clipIds":s.selection}));
+        return true;
+    }
+    if k.is_command('n') {
+        s.project_name = TextEdit::new("Untitled");
+        s.project_aspect = "auto".into();
+        s.modal = "new-project".into();
+        return true;
+    }
     if k.is_command('s') {
         save(s, tx);
         return true;
@@ -1606,8 +2644,11 @@ fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Left => s.send(json!({"action":"seek","timeMs":frame_time(s,-1.)})),
         Key::Right => s.send(json!({"action":"seek","timeMs":frame_time(s,1.)})),
         Key::Delete => {
-            if let Some(c) = s.selected() {
-                s.edit(json!({"type":"DELETE_CLIP","clipId":c["id"]}));
+            if !s.selected_caption.is_empty() {
+                s.edit(json!({"type":"DELETE_CAPTION","id":s.selected_caption}));
+                s.selected_caption.clear();
+            } else {
+                s.edit(json!({"type":"DELETE_CLIPS","clipIds":chosen_ids(s)}));
             }
         }
         _ => return false,
@@ -1697,6 +2738,73 @@ mod tests {
         );
     }
     #[test]
+    fn preview_drag_moves_picture_and_text_and_resize_uses_live_transactions() {
+        let mut rt = runtime();
+        rt.frame(0.);
+        let (r, _) = rt.presented("preview-image").unwrap();
+        let (x, y) = (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5);
+        rt.pointer_down(x, y);
+        rt.frame(0.);
+        rt.pointer_move(x + 50., y - 20.);
+        rt.frame(0.);
+        rt.pointer_up(x + 50., y - 20.);
+        rt.frame(0.);
+        assert_eq!(rt.state.sent.last().unwrap()["action"], "commit_preview");
+        let edit = rt
+            .state
+            .sent
+            .iter()
+            .rev()
+            .find(|m| m["action"] == "preview_edit")
+            .unwrap();
+        assert_eq!(edit["command"]["type"], "UPDATE_CLIP_PROPS");
+        assert!(num(&edit["command"]["props"]["transform"]["x"]) > 0.5);
+        let (r, _) = rt.presented("preview-image").unwrap();
+        let rect = layers::text_rect(
+            &rt.state.timeline()["captions"][0],
+            &rt.state.timeline()["settings"],
+        );
+        let (x, y) = (r[0] + r[2] * rect.x as f32, r[1] + r[3] * rect.y as f32);
+        rt.pointer_down(x, y);
+        rt.frame(0.);
+        rt.pointer_move(x - 35., y - 25.);
+        rt.frame(0.);
+        rt.pointer_up(x - 35., y - 25.);
+        rt.frame(0.);
+        let edit = rt
+            .state
+            .sent
+            .iter()
+            .rev()
+            .find(|m| m["action"] == "preview_edit")
+            .unwrap();
+        assert_eq!(edit["command"]["type"], "UPDATE_CAPTION");
+        assert!(num(&edit["command"]["props"]["x"]) < 0.5);
+    }
+    #[test]
+    fn media_can_be_dragged_onto_a_specific_timeline_track() {
+        let mut rt = runtime();
+        rt.frame(0.);
+        let (x, y) = rt.find("asset-a").unwrap();
+        let (lane, _) = rt.presented("lane-V2").unwrap();
+        let point = (lane[0] + 100., lane[1] + 25.);
+        rt.pointer_down(x, y);
+        rt.frame(0.);
+        rt.pointer_move(point.0, point.1);
+        rt.frame(0.);
+        rt.pointer_up(point.0, point.1);
+        rt.frame(0.);
+        let commands = rt
+            .state
+            .sent
+            .iter()
+            .filter(|m| m["command"]["type"] == "ADD_CLIP")
+            .collect::<Vec<_>>();
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0]["command"]["trackId"], "V2");
+        assert_eq!(commands[0]["command"]["timelineStartMs"], 2000.);
+    }
+    #[test]
     fn caption_editor_validates_and_uses_shared_command() {
         let mut rt = runtime();
         click(&mut rt, "add-caption");
@@ -1765,6 +2873,11 @@ mod tests {
             },
         );
         rt.frame(0.);
+        let (media, _) = rt.presented("media-scroll").unwrap();
+        assert!(
+            media[3] >= 68.,
+            "Media library collapsed in compact window: {media:?}"
+        );
         for key in ["lane-V2", "lane-V1", "lane-A1", "lane-T1", "export"] {
             let (r, _) = rt.presented(key).unwrap();
             assert!(
@@ -1836,6 +2949,68 @@ mod tests {
         assert_eq!(commands.len(), 1);
         let volume = num(&commands[0]["command"]["props"]["volume"]);
         assert!(volume > 1. && volume <= 2.);
+    }
+    #[test]
+    fn audio_fade_drag_commits_one_edit_without_accumulating_pointer_delta() {
+        let mut rt = runtime();
+        rt.state.data["timeline"]["assets"][0]["hasAudio"] = json!(true);
+        rt.invalidate();
+        rt.frame(0.);
+        let (x, y) = rt.find("audio-fade-in-clip_1").unwrap();
+        rt.pointer_down(x, y);
+        rt.frame(0.);
+        rt.pointer_move(x + 10., y);
+        rt.frame(0.);
+        rt.pointer_move(x + 20., y);
+        rt.frame(0.);
+        rt.pointer_up(x + 20., y);
+        rt.frame(0.);
+        let edits = rt
+            .state
+            .sent
+            .iter()
+            .filter(|m| m["command"]["props"]["audioFadeInMs"].is_number())
+            .collect::<Vec<_>>();
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0]["command"]["props"]["audioFadeInMs"], 400.);
+    }
+    #[test]
+    fn captions_drag_on_timeline_without_opening_editor() {
+        let mut rt = runtime();
+        rt.state.snap = false;
+        let (x, y) = rt.find("caption-cap_1").unwrap();
+        rt.pointer_down(x, y);
+        rt.frame(0.);
+        rt.pointer_move(x + 50., y);
+        rt.frame(0.);
+        rt.pointer_up(x + 50., y);
+        rt.frame(0.);
+        let m = rt.state.sent.last().unwrap();
+        assert_eq!(m["command"]["type"], "UPDATE_CAPTION");
+        assert_eq!(m["command"]["props"]["startMs"], 2000.);
+        assert!(rt.state.modal.is_empty());
+    }
+    #[test]
+    fn project_settings_and_local_caption_language_are_sent_to_the_core() {
+        let mut rt = runtime();
+        rt.state.modal = "project".into();
+        rt.state.project_name = TextEdit::new("Portrait movie");
+        rt.invalidate();
+        rt.frame(0.);
+        click(&mut rt, "canvas-9:16");
+        click(&mut rt, "project-fps-24");
+        click(&mut rt, "project-confirm");
+        let m = rt.state.sent.last().unwrap();
+        assert_eq!(m["command"]["settings"]["height"], 1920);
+        assert_eq!(m["command"]["settings"]["fps"], 24.);
+        rt.state.modal = "auto-captions".into();
+        rt.state.data["captionModelReady"] = json!(true);
+        rt.invalidate();
+        rt.frame(0.);
+        click(&mut rt, "caption-language-hi");
+        click(&mut rt, "generate-captions");
+        assert_eq!(rt.state.sent.last().unwrap()["args"]["language"], "hi");
+        assert_eq!(rt.state.sent.last().unwrap()["action"], "auto_caption");
     }
     #[test]
     fn caption_times_accept_seconds_and_timecodes() {

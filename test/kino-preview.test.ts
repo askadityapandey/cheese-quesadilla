@@ -16,7 +16,7 @@ test('Kino preview can use a proxy while export continues to read original media
   p.assets.push({id:'a',path:original,proxyPath:proxy,kind:'video',durationMs:1000,hasAudio:false});p.clips.push(createClip('c',p.assets[0]));
   let previewPath='', exportPath='';
   engine.preview.call=async (_method,params) => {previewPath=params.timeline!.assets[0].path;return {width:160,height:90,rgbaBase64:Buffer.alloc(160*90*4).toString('base64')};};
-  engine.software.call=async (_method,params) => {exportPath=params.timeline!.assets[0].path;return {outputPath:params.outputPath};};
+  engine.software.call=async (_method,params) => {exportPath=params.timeline!.assets[0].path;writeFileSync(params.outputPath!,'verified');return {outputPath:params.outputPath};};
   try {await engine.renderProjectFrame(p,0,160,90);await engine.exportTimeline(p,join(dir,'out.mp4'),{preset:'software'});assert.equal(previewPath,proxy);assert.equal(exportPath,original);}
   finally {await engine.dispose();rmSync(dir,{recursive:true,force:true});}
 });

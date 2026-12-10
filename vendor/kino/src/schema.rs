@@ -224,6 +224,8 @@ pub struct Transition {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Clip {
+    #[serde(default)]
+    pub keyframes: Vec<LayerKeyframe>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewport: Option<Viewport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -265,10 +267,20 @@ impl Clip {
         self.timeline_start_ms.saturating_add(self.duration_ms())
     }
 }
+fn cover_fit()->String { "cover".into() }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all="camelCase", deny_unknown_fields)]
+pub struct LayerKeyframe { pub time_ms:u64, pub x:f64, pub y:f64, pub scale:f64, pub rotation:f64, pub opacity:f64, pub crop:[f64;4] }
 /// Fixed canvas-relative rectangle with cover-cropped source and zoom anchors.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Viewport {
+    #[serde(default = "cover_fit")]
+    pub fit: String,
+    #[serde(default = "one")]
+    pub scale: f64,
+    #[serde(default)]
+    pub crop: [f64;4],
     pub width: f64,
     pub height: f64,
     pub anchor_x: f64,
@@ -293,6 +305,14 @@ fn accent() -> String {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Caption {
+    #[serde(default)]
+    pub x: Option<f64>,
+    #[serde(default)]
+    pub y: Option<f64>,
+    #[serde(default)]
+    pub font_size: Option<f64>,
+    #[serde(default)]
+    pub max_width: Option<f64>,
     pub id: String,
     pub start_ms: u64,
     pub end_ms: u64,
@@ -504,6 +524,8 @@ impl Timeline {
                     || !(0.001..=1.).contains(&v.height)
                     || !(0.0..=1.).contains(&v.anchor_x)
                     || !(0.0..=1.).contains(&v.anchor_y)
+                    || !["cover","contain"].contains(&v.fit.as_str()) || !(0.01..=8.).contains(&v.scale)
+                    || !v.crop.iter().all(|x|x.is_finite()&&(0.0..=0.95).contains(x)) || v.crop[0]+v.crop[2]>=0.99 || v.crop[1]+v.crop[3]>=0.99
                 {
                     add(
                         Some(&c.id),
@@ -512,6 +534,11 @@ impl Timeline {
                         "Invalid cover viewport",
                         "Use width/height in (0,1] and anchors 0..1",
                     );
+                }
+            }
+            for (index,k) in c.keyframes.iter().enumerate() {
+                if k.time_ms>c.duration_ms() || (index>0&&k.time_ms<=c.keyframes[index-1].time_ms) || ![k.x,k.y,k.scale,k.rotation,k.opacity].iter().all(|n|n.is_finite()) || !(-2.0..=3.).contains(&k.x)||!(-2.0..=3.).contains(&k.y)||!(0.01..=8.).contains(&k.scale)||!(0.0..=1.).contains(&k.opacity)||!k.crop.iter().all(|n|n.is_finite()&&(0.0..=0.95).contains(n))||k.crop[0]+k.crop[2]>=0.99||k.crop[1]+k.crop[3]>=0.99 {
+                    add(Some(&c.id),"keyframe","keyframes","Invalid keyframe","Use ordered clip-relative times and valid transforms");
                 }
             }
             if let Some(ms) = c.duration_ms {
@@ -620,7 +647,7 @@ impl Timeline {
                 );
             }
             if let Some(t) = &c.transition_in {
-                if t.kind != "crossfade"
+                if !["crossfade","dissolve"].contains(&t.kind.as_str())
                     || (c.viewport.is_none() && t.duration_ms > c.duration_ms())
                 {
                     add(
@@ -641,7 +668,9 @@ impl Timeline {
                 .collect();
             clips.sort_by_key(|c| c.timeline_start_ms);
             for (i, c) in clips.iter().enumerate() {
-                if clips[..i].iter().any(|a| a.end_ms() > c.timeline_start_ms) {
+                let overlaps=clips[..i].iter().filter(|a|a.end_ms()>c.timeline_start_ms).collect::<Vec<_>>();
+                let dissolve=overlaps.len()==1&&c.transition_in.as_ref().is_some_and(|tr|tr.kind=="dissolve"&&overlaps[0].end_ms().saturating_sub(c.timeline_start_ms)<=tr.duration_ms);
+                if !overlaps.is_empty()&&!dissolve {
                     add(
                         Some(&c.id),
                         "overlap",
@@ -658,6 +687,10 @@ impl Timeline {
                     .contains(&c.style.as_str())
                 || !["top", "center", "bottom"].contains(&c.position.as_str())
                 || color(&c.accent_color).is_none()
+                || c.x.is_some_and(|v|!v.is_finite()||!(0.0..=1.).contains(&v))
+                || c.y.is_some_and(|v|!v.is_finite()||!(0.0..=1.).contains(&v))
+                || c.font_size.is_some_and(|v|!v.is_finite()||!(8.0..=300.).contains(&v))
+                || c.max_width.is_some_and(|v|!v.is_finite()||!(0.1..=1.).contains(&v))
             {
                 add(
                     Some(&c.id),

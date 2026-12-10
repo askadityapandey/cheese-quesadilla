@@ -1,7 +1,16 @@
-import { createClip, duration, endOf, parseSrt, validateProject } from './schema.ts';
-import type { Asset, Caption, Clip, Project, Span } from './schema.ts';
+import { createClip, duration, endOf, parseSrt, validateProject, transformAt } from './schema.ts';
+import type { Asset, Caption, Clip, Project, Span, Track } from './schema.ts';
 type BaseCommand =
   | { type: 'IMPORT_ASSET'; asset: Asset }
+  | { type: 'BATCH'; commands: Command[] }
+  | { type: 'ADD_TRACK'; track: Track }
+  | { type: 'UPDATE_PROJECT'; name?: string; settings?: Partial<Project['settings']> }
+  | { type: 'PASTE_CLIPS'; clips: Clip[]; timeMs: number }
+  | { type: 'DUPLICATE_CLIPS'; clipIds: string[]; timeMs?: number }
+  | { type: 'MOVE_CLIPS'; clipIds: string[]; deltaMs: number }
+  | { type: 'DELETE_CLIPS'; clipIds: string[] }
+  | { type: 'SET_DISSOLVE'; clipId: string; durationMs: number }
+  | { type: 'DETACH_AUDIO'; clipId: string; trackId: string }
   | { type: 'RELINK_ASSET'; asset: Asset }
   | { type: 'ADD_CLIP'; assetId: string; trackId: string; timelineStartMs?: number; sourceInMs?: number; sourceOutMs?: number; id?: string }
   | { type: 'SPLIT_AT_PLAYHEAD'; timeMs: number; clipId?: string; trackId?: string }
@@ -9,9 +18,10 @@ type BaseCommand =
   | { type: 'DELETE_CLIP'; clipId: string }
   | { type: 'TRIM_IN' | 'TRIM_OUT'; clipId: string; timeMs?: number; deltaMs?: number; sourceMs?: number }
   | { type: 'MOVE_CLIP'; clipId: string; trackId?: string; timeMs: number; snapMs?: number }
-  | { type: 'UPDATE_CLIP_PROPS'; clipId: string; props: Partial<Pick<Clip, 'speed' | 'volume' | 'normalizeLufs' | 'zoom' | 'overlay' | 'transitionIn' | 'fadeOutMs'>> }
+  | { type: 'UPDATE_CLIP_PROPS'; clipId: string; props: Partial<Pick<Clip, 'speed' | 'volume' | 'normalizeLufs' | 'zoom' | 'overlay' | 'transitionIn' | 'fadeOutMs' | 'fit' | 'transform' | 'keyframes' | 'audioFadeInMs' | 'audioFadeOutMs' | 'audioDetached'>> }
   | { type: 'APPLY_SILENCE_CUTS'; clipId: string; spans: Span[] }
   | { type: 'ADD_CAPTION'; caption: Caption }
+  | { type: 'ADD_CAPTIONS'; captions: Caption[] }
   | { type: 'UPDATE_CAPTION'; id: string; props: Partial<Omit<Caption, 'id'>> }
   | { type: 'DELETE_CAPTION'; id: string }
   | { type: 'IMPORT_SRT'; text: string }
@@ -35,6 +45,11 @@ function unlocked(p: Project, trackId: string): boolean {
 function clipById(p: Project, id: string): Clip {
   const c = p.clips.find(c => c.id === id); if (!c) throw new Error('Unknown clip'); return c;
 }
+function motionRange(c:Clip,sourceIn:number,sourceOut:number):Partial<Clip>{
+  if(!c.keyframes?.length)return {};const offset=(sourceIn-c.sourceInMs)/c.speed,length=Math.round((sourceOut-sourceIn)/c.speed),first=transformAt(c,offset),last=transformAt(c,offset+length);
+  const keys=[{...first,timeMs:0},...c.keyframes.filter(k=>k.timeMs>offset&&k.timeMs<offset+length).map(k=>({...k,timeMs:Math.round(k.timeMs-offset)})),{...last,timeMs:length}];
+  return {transform:first,keyframes:keys.filter((k,i)=>i===0||k.timeMs>keys[i-1].timeMs)};
+}
 function place(p: Project, c: Clip, wanted: number, snapMs = 0): number {
   const others = p.clips.filter(o => o.id !== c.id && o.trackId === c.trackId).sort((a, b) => a.timelineStartMs - b.timelineStartMs);
   let start = Math.max(0, Math.round(wanted));
@@ -44,13 +59,53 @@ function place(p: Project, c: Clip, wanted: number, snapMs = 0): number {
 }
 export function reduceProject(original: Project, command: Exclude<CoreCommand, { type: 'UNDO' | 'REDO' }>): Project {
   const p = copy(original), cmd = command;
-  if (cmd.type === 'RELINK_ASSET') {
+  if (cmd.type === 'BATCH') {
+    let next = original; for (const child of cmd.commands) { if (['UNDO','REDO','ACCEPT_AGENT_BATCH','REJECT_AGENT_BATCH','BATCH'].includes(child.type)) throw new Error('Invalid batch command'); next = reduceProject(next, child as Exclude<CoreCommand, {type:'UNDO'|'REDO'}>); } return next;
+  } else if (cmd.type === 'UPDATE_PROJECT') {
+    if(cmd.name!==undefined) p.name=cmd.name; if(cmd.settings) Object.assign(p.settings,cmd.settings);
+  } else if (cmd.type === 'ADD_TRACK') {
+    if(p.tracks.some(t=>t.id===cmd.track.id)) throw new Error('Duplicate track'); if(cmd.track.kind==='overlay')p.tracks.unshift(copy(cmd.track));else p.tracks.push(copy(cmd.track));
+  } else if (cmd.type === 'PASTE_CLIPS') {
+    if(!cmd.clips.length)return original; const first=Math.min(...cmd.clips.map(c=>c.timelineStartMs));let offset=cmd.timeMs-first;
+    if(cmd.clips.some(c=>!unlocked(p,c.trackId)))return original;
+    for(let iteration=0;iteration<=p.clips.length;iteration++){let wanted=offset;
+      for(const c of cmd.clips)for(const other of p.clips)if(c.trackId===other.trackId&&c.timelineStartMs+offset<endOf(other)&&endOf(c)+offset>other.timelineStartMs)wanted=Math.max(wanted,endOf(other)-c.timelineStartMs);
+      if(wanted===offset)break;offset=wanted;
+    }
+    for(const c of cmd.clips){const clone=copy(c);clone.id=nextId(p,'clip');clone.timelineStartMs+=offset;p.clips.push(clone);}
+  } else if (cmd.type === 'DUPLICATE_CLIPS') {
+    const selected=p.clips.filter(c=>cmd.clipIds.includes(c.id)); if(!selected.length)return original;
+    return reduceProject(original,{type:'PASTE_CLIPS',clips:selected,timeMs:cmd.timeMs??Math.max(...selected.map(endOf))});
+  } else if (cmd.type === 'MOVE_CLIPS') {
+    if(!Number.isSafeInteger(cmd.deltaMs))throw new Error('Invalid move delta');
+    if(p.clips.some(c=>cmd.clipIds.includes(c.id)&&!unlocked(p,c.trackId)))return original;
+    for(const c of p.clips)if(cmd.clipIds.includes(c.id))c.timelineStartMs+=cmd.deltaMs;
+  } else if (cmd.type === 'DELETE_CLIPS') {
+    p.clips=p.clips.filter(c=>!cmd.clipIds.includes(c.id)||!unlocked(p,c.trackId));
+  } else if (cmd.type === 'SET_DISSOLVE') {
+    const c=clipById(p,cmd.clipId);if(!unlocked(p,c.trackId))return original;if(!Number.isSafeInteger(cmd.durationMs)||cmd.durationMs<0)throw new Error('Invalid dissolve duration');
+    const old=c.transitionIn.type==='dissolve'?c.transitionIn.durationMs:0;
+    const previous=p.clips.filter(o=>o.trackId===c.trackId&&o.id!==c.id&&o.timelineStartMs<c.timelineStartMs).sort((a,b)=>b.timelineStartMs-a.timelineStartMs)[0];
+    if(cmd.durationMs&&(!previous||endOf(previous)!==c.timelineStartMs+old||duration(previous)<=cmd.durationMs||duration(c)<=cmd.durationMs))throw new Error('Dissolve needs adjacent clips longer than the transition');
+    const shift=old-cmd.durationMs,start=c.timelineStartMs;
+    for(const clip of p.clips)if(clip.trackId===c.trackId&&clip.timelineStartMs>=start)clip.timelineStartMs+=shift;
+    c.transitionIn={type:cmd.durationMs?'dissolve':'none',durationMs:cmd.durationMs};
+  } else if (cmd.type === 'DETACH_AUDIO') {
+    const clip=clipById(p,cmd.clipId), asset=p.assets.find(a=>a.id===clip.assetId)!;
+    if(!unlocked(p,clip.trackId)||!unlocked(p,cmd.trackId))return original;
+    if(!asset.hasAudio||clip.audioDetached||p.tracks.find(t=>t.id===clip.trackId)?.kind==='audio')throw new Error('No attached audio');
+    if(p.tracks.find(t=>t.id===cmd.trackId)?.kind!=='audio')throw new Error('Choose an audio track');
+    const audio=copy(clip);audio.id=nextId(p,'clip');audio.trackId=cmd.trackId;audio.audioDetached=false;if(p.clips.some(c=>c.trackId===cmd.trackId&&c.timelineStartMs<endOf(audio)&&endOf(c)>audio.timelineStartMs))throw new Error('Choose an empty audio track at this time');p.clips.push(audio);clip.audioDetached=true;
+  } else if (cmd.type === 'RELINK_ASSET') {
     const index = p.assets.findIndex(a => a.id === cmd.asset.id); if (index < 0) throw new Error('Unknown asset');
     if (p.assets[index].kind !== cmd.asset.kind) throw new Error('Replacement must be the same media type');
     if (p.clips.some(c => c.assetId === cmd.asset.id && c.sourceOutMs > cmd.asset.durationMs)) throw new Error('Replacement is shorter than an existing edit');
     p.assets[index] = copy(cmd.asset);
   } else if (cmd.type === 'IMPORT_ASSET') {
     if (p.assets.some(a => a.id === cmd.asset.id)) throw new Error('Duplicate asset');
+    if(!p.assets.length&&!p.clips.length&&p.settings.autoAspect&&cmd.asset.kind!=='audio'&&cmd.asset.width&&cmd.asset.height) {
+      const portrait=cmd.asset.height>cmd.asset.width;p.settings.aspect=portrait?'9:16':'16:9';p.settings.width=portrait?1080:1920;p.settings.height=portrait?1920:1080;
+    }
     p.assets.push(copy(cmd.asset));
     if (!p.clips.length) { const track = cmd.asset.kind === 'audio' ? 'A1' : 'V1'; if (unlocked(p, track)) p.clips.push(createClip(nextId(p, 'clip'), cmd.asset, track)); }
   } else if (cmd.type === 'UPDATE_TRACK') {
@@ -69,12 +124,14 @@ export function reduceProject(original: Project, command: Exclude<CoreCommand, {
       const source = Math.round(c.sourceInMs + (cmd.timeMs - c.timelineStartMs) * c.speed);
       if (source <= c.sourceInMs || source >= c.sourceOutMs) continue;
       const right = copy(c); right.id = nextId(p, 'clip'); right.sourceInMs = source; right.timelineStartMs = cmd.timeMs;
+      const rightMotion=motionRange(c,source,c.sourceOutMs),leftMotion=motionRange(c,c.sourceInMs,source);Object.assign(right,rightMotion);Object.assign(c,leftMotion);
       right.transitionIn = { type: 'none', durationMs: 0 }; c.sourceOutMs = source; c.fadeOutMs = 0; p.clips.push(right);
     }
-  } else if (cmd.type === 'ADD_CAPTION' || cmd.type === 'UPDATE_CAPTION' || cmd.type === 'DELETE_CAPTION' || cmd.type === 'IMPORT_SRT') {
+  } else if (cmd.type === 'ADD_CAPTION' || cmd.type === 'ADD_CAPTIONS' || cmd.type === 'UPDATE_CAPTION' || cmd.type === 'DELETE_CAPTION' || cmd.type === 'IMPORT_SRT') {
     if (!unlocked(p, 'T1')) return original;
     if (cmd.type === 'ADD_CAPTION') p.captions.push(copy(cmd.caption));
-    if (cmd.type === 'UPDATE_CAPTION') { const c = p.captions.find(c => c.id === cmd.id); if (!c) throw new Error('Unknown caption'); if (Object.keys(cmd.props).some(k => !['startMs', 'endMs', 'text', 'style', 'position'].includes(k))) throw new Error('Unknown caption property'); Object.assign(c, cmd.props); }
+    if (cmd.type === 'ADD_CAPTIONS') p.captions.push(...copy(cmd.captions));
+    if (cmd.type === 'UPDATE_CAPTION') { const c = p.captions.find(c => c.id === cmd.id); if (!c) throw new Error('Unknown caption'); if (Object.keys(cmd.props).some(k => !['startMs', 'endMs', 'text', 'style', 'position', 'x', 'y', 'fontSize', 'maxWidth'].includes(k))) throw new Error('Unknown caption property'); Object.assign(c, cmd.props); }
     if (cmd.type === 'DELETE_CAPTION') p.captions = p.captions.filter(c => c.id !== cmd.id);
     if (cmd.type === 'IMPORT_SRT') for (const c of parseSrt(cmd.text)) { c.id = nextId(p, 'cap'); p.captions.push(c); }
   } else {
@@ -90,12 +147,12 @@ export function reduceProject(original: Project, command: Exclude<CoreCommand, {
     } else if (cmd.type === 'TRIM_IN' || cmd.type === 'TRIM_OUT') {
       const isIn = cmd.type === 'TRIM_IN', old = isIn ? c.sourceInMs : c.sourceOutMs;
       const source = cmd.sourceMs ?? (cmd.timeMs === undefined ? old + (cmd.deltaMs ?? 0) : c.sourceInMs + (cmd.timeMs - c.timelineStartMs) * c.speed);
-      if (isIn) { const n = Math.max(0, Math.min(c.sourceOutMs - 1, Math.round(source))); const start = c.timelineStartMs + Math.round((n - c.sourceInMs) / c.speed); if (start < 0) throw new Error('Trim before timeline start'); c.timelineStartMs = start; c.sourceInMs = n; }
-      else c.sourceOutMs = Math.min(p.assets.find(a => a.id === c.assetId)!.durationMs, Math.max(c.sourceInMs + 1, Math.round(source)));
+      if (isIn) { const n = Math.max(0, Math.min(c.sourceOutMs - 1, Math.round(source))); const start = c.timelineStartMs + Math.round((n - c.sourceInMs) / c.speed); if (start < 0) throw new Error('Trim before timeline start'); const motion=motionRange(c,n,c.sourceOutMs);c.timelineStartMs = start; c.sourceInMs = n;Object.assign(c,motion); }
+      else {const n=Math.min(p.assets.find(a => a.id === c.assetId)!.durationMs, Math.max(c.sourceInMs + 1, Math.round(source))),motion=motionRange(c,c.sourceInMs,n);c.sourceOutMs=n;Object.assign(c,motion);}
     } else if (cmd.type === 'MOVE_CLIP') {
       if (cmd.trackId) { if (!unlocked(p, cmd.trackId)) return original; c.trackId = cmd.trackId; }
       c.timelineStartMs = place(p, c, cmd.timeMs, cmd.snapMs);
-    } else if (cmd.type === 'UPDATE_CLIP_PROPS') { if (Object.keys(cmd.props).some(k => !['speed', 'volume', 'normalizeLufs', 'zoom', 'overlay', 'transitionIn', 'fadeOutMs'].includes(k))) throw new Error('Unknown clip property'); Object.assign(c, copy(cmd.props)); }
+    } else if (cmd.type === 'UPDATE_CLIP_PROPS') { if (Object.keys(cmd.props).some(k => !['speed', 'volume', 'normalizeLufs', 'zoom', 'overlay', 'transitionIn', 'fadeOutMs', 'fit', 'transform', 'keyframes', 'audioFadeInMs', 'audioFadeOutMs', 'audioDetached'].includes(k))) throw new Error('Unknown clip property'); const oldSpeed=c.speed;Object.assign(c, copy(cmd.props));if(cmd.props.speed!==undefined&&cmd.props.keyframes===undefined&&c.keyframes){const keys=c.keyframes.map(k=>({...k,timeMs:Math.round(k.timeMs*oldSpeed/c.speed)}));c.keyframes=keys.filter((k,i)=>i===0||k.timeMs>keys[i-1].timeMs);} }
     else if (cmd.type === 'APPLY_SILENCE_CUTS') {
       const spans: Span[] = [];
       for (const span of [...cmd.spans].sort((a, b) => a.startMs - b.startMs)) {
@@ -108,7 +165,7 @@ export function reduceProject(original: Project, command: Exclude<CoreCommand, {
       let cursor = c.sourceInMs, position = c.timelineStartMs;
       p.clips = p.clips.filter(o => o.id !== c.id);
       for (const span of [...spans, { startMs: c.sourceOutMs, endMs: c.sourceOutMs }]) {
-        if (span.startMs > cursor) { const part = copy(c); part.id = nextId(p, 'clip'); part.sourceInMs = cursor; part.sourceOutMs = span.startMs; part.timelineStartMs = position; p.clips.push(part); position += duration(part); }
+        if (span.startMs > cursor) { const part = copy(c); part.id = nextId(p, 'clip'); Object.assign(part,motionRange(c,cursor,span.startMs));part.sourceInMs = cursor; part.sourceOutMs = span.startMs; part.timelineStartMs = position; p.clips.push(part); position += duration(part); }
         cursor = span.endMs;
       }
       const removed = endOf(c) - position;
@@ -119,7 +176,7 @@ export function reduceProject(original: Project, command: Exclude<CoreCommand, {
   // Each lane is a non-overlapping sequence. Changes that extend into a neighbor fail atomically.
   for (const t of p.tracks) {
     const clips = p.clips.filter(c => c.trackId === t.id).sort((a, b) => a.timelineStartMs - b.timelineStartMs);
-    for (let i = 1; i < clips.length; i++) if (clips[i].timelineStartMs < endOf(clips[i - 1])) throw new Error('Clip overlap');
+    for (let i = 1; i < clips.length; i++) if (clips[i].timelineStartMs < endOf(clips[i - 1]) && !(clips[i].transitionIn.type==='dissolve'&&endOf(clips[i-1])-clips[i].timelineStartMs<=clips[i].transitionIn.durationMs&&(i<2||endOf(clips[i-2])<=clips[i].timelineStartMs))) throw new Error('Clip overlap');
   }
   return JSON.stringify(p) === JSON.stringify(original) ? original : p;
 }

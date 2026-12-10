@@ -11,7 +11,11 @@
     "build": "node tools/build.ts",
     "build:desktop": "node tools/build-desktop.ts",
     "build:kino": "node tools/build-kino.ts",
-    "test:desktop": "node tools/check-desktop.ts"
+    "test:desktop": "node tools/check-desktop.ts",
+    "setup:captions": "node tools/setup-caption-model.ts",
+    "package:windows": "node tools/package-windows.ts"
   },
-  "dependencies": { "tui": "0.4.1" }
+  "dependencies": {
+    "tui": "0.4.1"
+  }
 }

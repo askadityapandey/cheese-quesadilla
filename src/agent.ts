@@ -6,14 +6,17 @@ import type { AgentAction, AgentApp } from 'tui/agent';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { Session } from './session.ts';
+import type { Command } from './state.ts';
 import type { Clip, Caption } from './schema.ts';
 export interface ActionArgs {
+  language?:string; command?:Command; resolution?:number; fps?:number; quality?:'small'|'standard'|'high';
+  fit?:Clip['fit']; transform?:Clip['transform']; keyframes?:Clip['keyframes']; audioFadeInMs?:number; audioFadeOutMs?:number; audioDetached?:boolean; x?:number;y?:number;fontSize?:number;maxWidth?:number;
   timeMs?: number; assetId?: string; trackId?: string; timelineStartMs?: number; sourceInMs?: number; sourceOutMs?: number; clipId?: string;
   speed?: number; volume?: number; normalizeLufs?: boolean; zoom?: Clip['zoom']; overlay?: Clip['overlay']; transitionIn?: Clip['transitionIn']; fadeOutMs?: number;
   noiseDb?: number; minDurationMs?: number; id?: string; startMs?: number; endMs?: number; text?: string; style?: Caption['style']; position?: Caption['position'];
   path?: string; outputPath?: string; aspect?: '16:9' | '9:16'; preset?: 'auto' | 'software'; fromMs?: number; toMs?: number; cols?: number; count?: number;
 }
-const names = ['seek', 'add_clip', 'split_at', 'ripple_delete', 'trim_clip', 'set_clip_effects', 'detect_silences', 'apply_jump_cuts', 'upsert_caption', 'undo', 'redo', 'save_project', 'export_video', 'grab_frame', 'render_contact_sheet'];
+const names = ['auto_caption','edit_timeline','seek', 'add_clip', 'split_at', 'ripple_delete', 'trim_clip', 'set_clip_effects', 'detect_silences', 'apply_jump_cuts', 'upsert_caption', 'undo', 'redo', 'save_project', 'export_video', 'grab_frame', 'render_contact_sheet'];
 interface Job { id: number; action: string; status: string; result: string }
 export interface AgentHost {
   session: Session;
@@ -40,7 +43,7 @@ export class AgentController {
   async idle(): Promise<void> { await Promise.all(this.pendingJobs); }
   job(action: string, work: () => Promise<string>): void {
     const job: Job = { id: this.jobs.length + 1, action, status: 'running', result: '' }; this.jobs.push(job); this.studio.session.status = `${action} running`;
-    const promise = work().then(result => { job.status = 'complete'; job.result = result; this.studio.session.status = `${action} complete`; }).catch((error: Error) => { job.status = 'failed'; job.result = error.message; this.studio.session.status = error.message; }).finally(() => this.studio.redraw()); this.pendingJobs.push(promise);
+    const promise = work().then(result => { job.status = 'complete'; job.result = result; this.studio.session.status = `${action} complete`; }).catch((error: Error) => { job.status = error.message==='Cancelled'?'cancelled':'failed'; job.result = error.message; this.studio.session.status = error.message; }).finally(() => this.studio.redraw()); this.pendingJobs.push(promise);
   }
   perform(action: string, args: ActionArgs): string {
     const studio = this.studio, s = studio.session;
@@ -48,21 +51,23 @@ export class AgentController {
     const ms = (v: number | undefined, field: string): number => { if (!Number.isSafeInteger(v) || v! < 0) throw new Error(`Invalid ${field}`); return v!; };
     const history = s.history;
     try {
-      if (action === 'seek') studio.playback.seek(ms(args.timeMs, 'timeMs'));
+      if(action==='edit_timeline'){if(!args.command)throw new Error('Missing command');s.edit({...args.command,origin:'agent'});}
+      else if (action === 'seek') studio.playback.seek(ms(args.timeMs, 'timeMs'));
       else if (action === 'add_clip') s.edit({ type: 'ADD_CLIP', assetId: string(args.assetId, 'assetId'), trackId: string(args.trackId, 'trackId'), timelineStartMs: args.timelineStartMs ?? s.playheadMs, sourceInMs: args.sourceInMs, sourceOutMs: args.sourceOutMs, origin: 'agent' });
       else if (action === 'split_at') s.edit({ type: 'SPLIT_AT_PLAYHEAD', timeMs: ms(args.timeMs, 'timeMs'), trackId: args.trackId, origin: 'agent' });
       else if (action === 'ripple_delete') s.edit({ type: 'RIPPLE_DELETE', clipId: string(args.clipId, 'clipId'), origin: 'agent' });
       else if (action === 'trim_clip') { const id = string(args.clipId, 'clipId'); if (args.sourceInMs !== undefined) s.edit({ type: 'TRIM_IN', clipId: id, sourceMs: ms(args.sourceInMs, 'sourceInMs'), origin: 'agent' }); if (args.sourceOutMs !== undefined) s.edit({ type: 'TRIM_OUT', clipId: id, sourceMs: ms(args.sourceOutMs, 'sourceOutMs'), origin: 'agent' }); }
-      else if (action === 'set_clip_effects') { const props: Partial<Clip> = {}; if (args.speed !== undefined) props.speed = args.speed; if (args.volume !== undefined) props.volume = args.volume; if (args.normalizeLufs !== undefined) props.normalizeLufs = args.normalizeLufs; if (args.zoom) props.zoom = args.zoom; if (args.overlay) props.overlay = args.overlay; if (args.transitionIn) props.transitionIn = args.transitionIn; if (args.fadeOutMs !== undefined) props.fadeOutMs = args.fadeOutMs; s.edit({ type: 'UPDATE_CLIP_PROPS', clipId: string(args.clipId, 'clipId'), props, origin: 'agent' }); }
+      else if (action === 'set_clip_effects') { const props: Partial<Clip> = {}; if (args.speed !== undefined) props.speed = args.speed; if (args.volume !== undefined) props.volume = args.volume; if (args.normalizeLufs !== undefined) props.normalizeLufs = args.normalizeLufs; if (args.zoom) props.zoom = args.zoom; if (args.overlay) props.overlay = args.overlay; if (args.transitionIn) props.transitionIn = args.transitionIn; if (args.fadeOutMs !== undefined) props.fadeOutMs = args.fadeOutMs; if(args.fit!==undefined)props.fit=args.fit;if(args.transform)props.transform=args.transform;if(args.keyframes)props.keyframes=args.keyframes;if(args.audioFadeInMs!==undefined)props.audioFadeInMs=args.audioFadeInMs;if(args.audioFadeOutMs!==undefined)props.audioFadeOutMs=args.audioFadeOutMs;if(args.audioDetached!==undefined)props.audioDetached=args.audioDetached; s.edit({ type: 'UPDATE_CLIP_PROPS', clipId: string(args.clipId, 'clipId'), props, origin: 'agent' }); }
       else if (action === 'upsert_caption') {
         let id = args.id || ''; if (!id) { let n = 1; while (s.project.captions.some(c => c.id === `cap_${n}`)) n++; id = `cap_${n}`; }
-        const caption: Caption = { id, startMs: ms(args.startMs, 'startMs'), endMs: ms(args.endMs, 'endMs'), text: string(args.text, 'text'), style: args.style || 'bold-box', position: args.position || 'bottom' };
-        if (s.project.captions.some(c => c.id === id)) s.edit({ type: 'UPDATE_CAPTION', id, props: { startMs: caption.startMs, endMs: caption.endMs, text: caption.text, style: caption.style, position: caption.position }, origin: 'agent' }); else s.edit({ type: 'ADD_CAPTION', caption, origin: 'agent' });
+        const caption: Caption = { id, startMs: ms(args.startMs, 'startMs'), endMs: ms(args.endMs, 'endMs'), text: string(args.text, 'text'), style: args.style || 'bold-box', position: args.position || 'bottom',x:args.x,y:args.y,fontSize:args.fontSize,maxWidth:args.maxWidth };
+        if (s.project.captions.some(c => c.id === id)) s.edit({ type: 'UPDATE_CAPTION', id, props: { startMs: caption.startMs, endMs: caption.endMs, text: caption.text, style: caption.style, position: caption.position,x:caption.x,y:caption.y,fontSize:caption.fontSize,maxWidth:caption.maxWidth }, origin: 'agent' }); else s.edit({ type: 'ADD_CAPTION', caption, origin: 'agent' });
       } else if (action === 'undo' || action === 'redo') s.edit({ type: action === 'undo' ? 'UNDO' : 'REDO', origin: 'agent' });
+      else if(action==='auto_caption'){const clipId=args.clipId||s.selectedClipId;this.job('auto_caption',async()=>`${await s.autoCaption(clipId,args.language||'auto',percent=>{s.status=`Generating captions ${Math.round(percent)}%`;studio.redraw();},'agent')} captions added`);}
       else if (action === 'detect_silences') { const asset = s.project.assets.find(a => a.id === args.assetId); if (!asset || !asset.hasAudio) throw new Error('Unknown asset or no audio'); this.job(action, async () => { s.silences = await s.engine.detectSilences(asset.path, asset.durationMs, args.noiseDb, args.minDurationMs); return JSON.stringify(s.silences); }); }
       else if (action === 'apply_jump_cuts') { const id = args.clipId || s.selectedClipId; this.job(action, async () => { const before = JSON.stringify(s.project), spans = await s.detect(id, args.noiseDb, args.minDurationMs); if (JSON.stringify(s.project) !== before) throw new Error('Timeline changed during silence detection; retry'); s.edit({ type: 'APPLY_SILENCE_CUTS', clipId: id, spans, origin: 'agent' }); return JSON.stringify(spans); }); }
       else if (action === 'save_project') s.save(args.path || s.path);
-      else if (action === 'export_video') { const path = resolve(string(args.outputPath, 'outputPath')), project = s.project; this.job(action, async () => s.engine.exportTimeline(project, path, { aspect: args.aspect, preset: args.preset, overwrite: true, onProgress: p => { s.status = `Export ${p.percent.toFixed(1)}% ${p.speed.toFixed(1)}x ETA ${Math.ceil(p.etaSeconds)}s`; studio.redraw(); } })); }
+      else if (action === 'export_video') { const path = resolve(string(args.outputPath, 'outputPath')), project = s.project; this.job(action, async () => s.engine.exportTimeline(project, path, { aspect: args.aspect, preset: args.preset,resolution:args.resolution,fps:args.fps,quality:args.quality, overwrite: true, onProgress: p => { s.status = `Export ${p.percent.toFixed(1)}% ${p.speed.toFixed(1)}x ETA ${Math.ceil(p.etaSeconds)}s`; studio.redraw(); } })); }
       else if (action === 'grab_frame') { const time = ms(args.timeMs, 'timeMs'), path = resolve(string(args.outputPath, 'outputPath')), project = s.project; this.job(action, async () => s.engine.grabFrame(project, path, time)); }
       else if (action === 'render_contact_sheet') { const from = ms(args.fromMs, 'fromMs'), to = ms(args.toMs, 'toMs'), path = resolve(string(args.outputPath, 'outputPath')), project = s.project; this.job(action, async () => s.engine.extractContactSheet(project, path, from, to, args.cols, args.count)); }
       else throw new Error('Unknown action');

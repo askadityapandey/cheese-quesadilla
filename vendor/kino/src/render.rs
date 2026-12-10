@@ -208,9 +208,9 @@ fn video_chunks(
         let end = ((index + 1) * fps * 2).min(total);
         let key = blake3::hash(
             format!(
-                "{}:{encoder}:{}:h264-yuv420p-gop2-no-b-v1",
+                "{}:{encoder}:{}:h264-yuv420p-gop2-no-b-v2:crf={}",
                 cache::chunk_hash(t, index)?,
-                engine.font_key
+                engine.font_key,engine.export_crf
             )
             .as_bytes(),
         )
@@ -225,12 +225,12 @@ fn video_chunks(
                 .prefix(".chunk-")
                 .suffix(".mp4")
                 .tempfile_in(dir)?;
-            let mut writer = FfmpegEncoder::new(
+            let mut writer = FfmpegEncoder::with_quality(
                 tmp.path(),
                 t.canvas.width,
                 t.canvas.height,
                 t.canvas.fps,
-                encoder,
+                encoder,engine.export_crf,
             )?;
             for frame in start..end {
                 let rgba =

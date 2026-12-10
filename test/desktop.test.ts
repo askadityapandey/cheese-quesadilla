@@ -10,6 +10,8 @@ import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { fixture } from './fixtures.ts';
 
+process.env.CQ_SETTINGS_DIR = join(tmpdir(), `cq-settings-test-${process.pid}`);
+
 test('desktop and MCP share history, AI review and human-only export approval', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'splice-desktop-'));
   const messages: any[] = [], desktop = new DesktopSession(join(dir, 'project.splice.json'), m => messages.push(m));

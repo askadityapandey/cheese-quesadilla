@@ -7,6 +7,7 @@ pub struct Layer {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub svg_markup: Option<String>,
     pub clip_id: String,
+    pub timeline_start_ms: u64,
     pub asset_id: String,
     pub source_time_ms: u64,
     pub z_index: i32,
@@ -73,25 +74,36 @@ pub fn evaluate(t: &Timeline, ms: u64) -> FramePlan {
         } else {
             alpha
         };
+        let mut viewport=c.viewport.clone();
+        let mut x=a.x.at(p);let mut y=a.y.at(p);let mut rotation=a.rotation_deg.at(p);let mut opacity=a.opacity.at(p);
+        if !c.keyframes.is_empty() {
+            let left=c.keyframes.iter().rev().find(|k|k.time_ms<=elapsed).unwrap_or(&c.keyframes[0]);
+            let right=c.keyframes.iter().find(|k|k.time_ms>elapsed).unwrap_or(c.keyframes.last().unwrap());
+            let fraction=((elapsed as f64-left.time_ms as f64)/(right.time_ms.saturating_sub(left.time_ms).max(1) as f64)).clamp(0.,1.);
+            let lerp=|a:f64,b:f64|a+(b-a)*fraction;
+            x=lerp(left.x,right.x);y=lerp(left.y,right.y);rotation=lerp(left.rotation,right.rotation);opacity=lerp(left.opacity,right.opacity);
+            if let Some(v)=&mut viewport {v.scale=lerp(left.scale,right.scale);for i in 0..4 {v.crop[i]=lerp(left.crop[i],right.crop[i]);}}
+        }
         layers.push(Layer {
-            viewport: c.viewport.clone(),
+            viewport,
             svg_markup: c.svg_markup.clone(),
             clip_id: c.id.clone(),
+            timeline_start_ms:c.timeline_start_ms,
             asset_id: c.asset_id.clone(),
             source_time_ms: c.source_in_ms + (elapsed as f64 * c.speed).floor() as u64,
             z_index: track.z_index,
-            x: a.x.at(p),
-            y: a.y.at(p),
+            x,
+            y,
             scale: a.scale.at(p),
-            rotation_deg: a.rotation_deg.at(p),
-            opacity: a.opacity.at(p) * alpha,
+            rotation_deg: rotation,
+            opacity: opacity * alpha,
             style: c.style.clone(),
         });
     }
     layers.sort_by(|a, b| {
         a.z_index
             .cmp(&b.z_index)
-            .then_with(|| a.clip_id.cmp(&b.clip_id))
+            .then_with(||a.timeline_start_ms.cmp(&b.timeline_start_ms)).then_with(|| a.clip_id.cmp(&b.clip_id))
     });
     let captions = t
         .captions

@@ -13,6 +13,7 @@ pub struct Engine {
     pub text: TextRenderer,
     images: HashMap<String, Arc<RgbaImage>>,
     pub encoders: Vec<String>,
+    pub export_crf:u8,
     pub font_key: String,
     pub svg: crate::svg::SvgRenderer,
 }
@@ -37,6 +38,7 @@ impl Engine {
             codec: FfmpegBackend::new(),
             text: TextRenderer::new(font)?,
             images: HashMap::new(),
+            export_crf:18,
             encoders: FfmpegBackend::select_encoders(encoder.unwrap_or("auto"))?,
             font_key: blake3::hash(&if let Some(p) = font {
                 std::fs::read(p)?
@@ -145,23 +147,16 @@ impl Engine {
             .zip(images.iter())
             .map(|(l, img)| {
                 let (size, uv_rect) = if let Some(v) = &l.viewport {
-                    let width = w as f64 * v.width;
-                    let height = h as f64 * v.height;
-                    let source_aspect = img.width() as f64 / img.height() as f64;
-                    let aspect = width / height;
-                    let cw = (aspect / source_aspect).min(1.);
-                    let ch = (source_aspect / aspect).min(1.);
-                    let zw = cw / l.scale;
-                    let zh = ch / l.scale;
-                    (
-                        Some((width as f32, height as f32)),
-                        [
-                            ((1. - cw) * 0.5 + (cw - zw) * v.anchor_x) as f32,
-                            ((1. - ch) * 0.5 + (ch - zh) * v.anchor_y) as f32,
-                            zw as f32,
-                            zh as f32,
-                        ],
-                    )
+                    let rw=w as f64*v.width*v.scale;let rh=h as f64*v.height*v.scale;
+                    let crop_w=1.-v.crop[0]-v.crop[2];let crop_h=1.-v.crop[1]-v.crop[3];
+                    let source_aspect=img.width() as f64*crop_w/(img.height() as f64*crop_h);
+                    let (width,height)=if v.fit=="contain" {(rw.min(rh*source_aspect),rh.min(rw/source_aspect))}else{(rw,rh)};
+                    let aspect=width/height;let cw=(aspect/source_aspect).min(1.);let ch=(source_aspect/aspect).min(1.);
+                    let zw=cw/l.scale;let zh=ch/l.scale;
+                    (Some((width as f32,height as f32)),[
+                        (v.crop[0]+((1.-cw)*0.5+(cw-zw)*v.anchor_x)*crop_w) as f32,
+                        (v.crop[1]+((1.-ch)*0.5+(ch-zh)*v.anchor_y)*crop_h) as f32,
+                        (zw*crop_w) as f32,(zh*crop_h) as f32])
                 } else {
                     (None, [0., 0., 1., 1.])
                 };

@@ -65,7 +65,17 @@ export class Session {
     const full = resolve(path), info = await this.engine.probe(full);
     this.edit({ type: 'RELINK_ASSET', asset: { id: assetId, path: relative(dirname(this.path), full).replace(/\\/g, '/'), kind: info.kind, durationMs: info.durationMs, width: info.width, height: info.height, fps: info.fps, hasAudio: info.hasAudio } });
   }
+  async autoCaption(clipId=this.selectedClipId,language='auto',onProgress?:(percent:number)=>void,origin:'human'|'agent'=this.defaultOrigin):Promise<number>{
+    if(this.project.tracks.find(t=>t.id==='T1')?.locked)throw new Error('Caption track is locked');
+    const clip=this.project.clips.find(c=>c.id===clipId);if(!clip)throw new Error('Select a clip for captions');const asset=this.project.assets.find(a=>a.id===clip.assetId)!;if(!asset.hasAudio)throw new Error('This clip has no speech audio');
+    const descriptor=()=>{const c=this.project.clips.find(c=>c.id===clipId),a=this.project.assets.find(a=>a.id===c?.assetId);return c&&a?JSON.stringify([resolve(dirname(this.path),a.path),c.sourceInMs,c.sourceOutMs,c.speed,c.timelineStartMs]):'';};
+    const before=descriptor(),segments=await this.engine.transcribe(asset.path,{sourceInMs:clip.sourceInMs,sourceOutMs:clip.sourceOutMs,speed:clip.speed,language,onProgress});if(before!==descriptor())throw new Error('The clip changed while generating captions; retry');
+    if(this.project.tracks.find(t=>t.id==='T1')?.locked)throw new Error('Caption track was locked while generating captions');
+    const ids=new Set(this.project.captions.map(c=>c.id)),captions=[];let next=1;
+    for(const segment of segments){while(ids.has(`cap_auto_${next}`))next++;const id=`cap_auto_${next++}`;ids.add(id);const startMs=clip.timelineStartMs+Math.max(0,Math.min(duration(clip),segment.startMs)),endMs=clip.timelineStartMs+Math.max(0,Math.min(duration(clip),segment.endMs));if(endMs>startMs)captions.push({...segment,id,startMs,endMs});}
+    if(captions.length)this.edit({type:'ADD_CAPTIONS',captions,origin});return captions.length;
+  }
   snapshot(): object {
-    return { version: 1, name: this.project.name, engine: this.engine.name || 'custom', settings: this.project.settings, playheadMs: this.playheadMs, selectedClipId: this.selectedClipId, selectedTrackId: this.selectedTrackId, durationMs: projectDuration(this.project), assets: this.project.assets, tracks: this.project.tracks, clips: this.project.clips.map(c => ({ ...c, durationMs: duration(c) })), captions: this.project.captions, lastAgentBatch: this.history.lastAgentBatch, silences: this.silences, status: this.status, warnings: this.project.assets.filter(a => !existsSync(resolve(dirname(this.path), a.path))).map(a => `Missing asset: ${a.path}`) };
+    return { version: 1, name: this.project.name, engine: this.engine.name || 'custom', settings: this.project.settings, playheadMs: this.playheadMs, selectedClipId: this.selectedClipId, selectedTrackId: this.selectedTrackId, durationMs: projectDuration(this.project), assets: this.project.assets, tracks: this.project.tracks, clips: this.project.clips.map(c => ({ ...c, durationMs: duration(c) })), captions: this.project.captions, lastAgentBatch: this.history.lastAgentBatch, hasAgentBatch:this.history.agentBaseline!==null, silences: this.silences, status: this.status, warnings: this.project.assets.filter(a => !existsSync(resolve(dirname(this.path), a.path))).map(a => `Missing asset: ${a.path}`) };
   }
 }

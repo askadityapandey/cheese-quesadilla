@@ -9,6 +9,8 @@ import { FfmpegRenderEngine } from '../src/media/engine.ts';
 import { createProject, createClip } from '../src/schema.ts';
 import { DesktopSession } from '../src/desktop.ts';
 
+process.env.CQ_SETTINGS_DIR = join(tmpdir(), `cq-settings-test-${process.pid}`);
+
 test('crash draft restores edits, undo and agent review without overwriting the saved project', () => {
   const dir = mkdtempSync(join(tmpdir(), 'cq-recovery-')), path = join(dir, 'project.splice.json');
   const p = createProject('Recovery'); p.assets.push({ id: 'a', path: 'missing.mp4', kind: 'video', durationMs: 4000, hasAudio: false }); p.clips.push(createClip('clip_1', p.assets[0]));

@@ -27,3 +27,17 @@ SPLICE prepares cached, pitch-preserving audio trims through the RenderEngine
 codec utility boundary and sends them as audio layers to Kino. Project files
 remain unchanged. Preview and export share the same translated Kino timeline,
 GPU compositor and caption renderer. Native upstream entry points remain usable.
+
+
+Additional layer support:
+- Viewports support aspect-preserving contain/cover, crop fractions and geometric
+  scale separate from animated UV zoom. Display-rotation metadata determines
+  decode dimensions for phone footage.
+- Clip keyframes interpolate position, scale, rotation, opacity and crop in
+  clip-relative milliseconds. Temporal ordering within a track permits explicit
+  incoming dissolves without allowing arbitrary/triple video overlaps.
+- Captions support free normalized placement, 1080p-relative font size and
+  canvas-relative wrapping width; text backgrounds follow placement.
+- Render RPC accepts validated CRF quality; the value is part of chunk keys.
+  GPU geometry/caption extensions are represented in the JSON schema and caches
+  use the updated compositor version. Source defaults remain compatible.

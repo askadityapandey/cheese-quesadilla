@@ -1,9 +1,12 @@
+import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { writeFileSync, readFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { fixture } from './fixtures.ts';
+
+process.env.CQ_SETTINGS_DIR = join(tmpdir(), `cq-settings-test-${process.pid}`);
 
 test('desktop process restores a crash draft, relinks missing video, emits thumbnails and saves recovery', { timeout: 90000 }, async () => {
   const f = await fixture(), path = join(f.dir, 'recovery.splice.json'); f.project.assets[0].path = 'missing.mp4'; writeFileSync(path, JSON.stringify(f.project));

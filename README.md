@@ -1,6 +1,6 @@
 # Cheese Quesadilla
 
-A local-first, four-track video editor with a native Rune desktop frontend,
+A local-first, multi-track video editor with a native Rune desktop frontend,
 undoable edits, Kino GPU rendering, headless commands, and live MCP access for
 coding agents. The original terminal frontend remains available. The only npm
 dependency is `tui@0.4.1`; the desktop frontend uses Rust and Rune.
@@ -27,6 +27,45 @@ card; relinking preserves edits and can be undone. Export offers landscape /
 vertical framing and GPU / CPU encoding, reports progress and completion, and
 offers **Retry export** after a failure.
 
+## Everyday editing
+
+**New** lets you name a project, choose a save location, frame rate and canvas.
+**Recent** reopens saved projects. A fresh untitled project lives in the user's
+local app-data drafts folder. Project settings can change the canvas later.
+By default the first imported visual chooses portrait/landscape automatically.
+Portrait footage stays proportional on a landscape canvas; use **Fit / Fill**
+to choose letterboxing or cropping. Phone display-rotation metadata is respected.
+
+Drag media cards onto any visual/audio track. Shift-select clips to move them as
+a group. **Edit** and Ctrl+C/V/D provide copy, paste at playhead and duplicate;
+Delete removes the selection. **Layers** adds video and audio tracks, and selects
+a layer underneath another one. Additional tracks scroll vertically.
+
+Drag an active video, image or caption in the preview to position it. Drag its
+corner handle to resize it; center guides snap placement. The inspector has
+rotation, opacity and crop-edge controls. **Add keyframe** records a transform
+at the playhead; editing a layer with animation updates/inserts that keyframe.
+**Freeze animation here** replaces animation with the current pose. Split,
+trim and speed changes preserve source-relative motion. Every drag is one undo.
+
+Caption controls include font size, wrapping width, position presets and a
+safe-area overlay. Caption timeline bodies move their timing; edges trim it.
+**Auto captions** transcribes the selected clip locally using multilingual
+Whisper base. Choose the spoken language for better results, then correct the
+editable captions. Generation can be cancelled and is one undoable edit.
+The included model is about 148 MB; speech never leaves the computer.
+
+Audio clips have fade handles, fade durations, volume and optional normalization.
+**Detach audio** moves a video's sound onto an audio track and mutes its attached
+sound. **Dissolve from previous clip** overlaps two adjacent same-track clips by
+300 ms, with matching audio fades; click again to remove it. Add more audio tracks
+for overlapping music/voice/SFX. Ongoing audio layers are retained as others enter.
+
+Export offers framing, resolution, frame rate, quality and GPU/CPU encoding,
+a content-dependent size estimate, progress, cancellation and retry. Rendering
+finishes in the temporary cache before replacing the chosen output; cancellation
+preserves an existing output. Proxy preparation can also be paused/resumed.
+
 ## Native desktop studio (Windows)
 
 Run `dist/cheese-quesadilla.exe` by double-clicking it, or in PowerShell:
@@ -35,8 +74,11 @@ Run `dist/cheese-quesadilla.exe` by double-clicking it, or in PowerShell:
 .\dist\cheese-quesadilla.exe --project .\project.splice.json
 ```
 
-Keep `splice-engine.exe` and `kino.exe` beside `cheese-quesadilla.exe`. FFmpeg/ffprobe must be on
-`PATH`; ffplay provides preview audio. Node and Rust are not needed to run the
+The full Windows ZIP includes `media-tools` (FFmpeg, FFprobe, FFplay), the local
+caption model and licenses. Keep those folders, `splice-engine.exe` and `kino.exe`
+beside `cheese-quesadilla.exe`. Run `Install.cmd` for a per-user installation and
+Start Menu shortcut, or use the folder portably. A source-only build can use tools
+on `PATH`; `SPLICE_MEDIA_DIR` overrides the media-tool directory. Node and Rust are not needed to run the
 packaged application. Projects use the same JSON format as the CLI and terminal app.
 `splice-desktop.exe` remains a compatible launch alias. Internal SPLICE CLI names
 and `.splice.json` project files are unchanged.
@@ -62,7 +104,10 @@ rustup toolchain install 1.99.1 --profile minimal
 npm ci
 npm run build:kino
 node --test
+npm run setup:captions
 npm run build:desktop
+npm run package:windows
+node tools/check-windows-package.ts
 ```
 
 Rune is pre-release and pinned, together with its patched dependencies, to
@@ -100,7 +145,9 @@ Render/audio/chunk caches default to OS temp under `splice-cache/<projectHash>`.
 
 Missing or failed Kino processes report an error; rendering never silently
 switches engines. For an explicit legacy comparison, set
-`SPLICE_RENDER_ENGINE=ffmpeg`. Normal builds and launches use Kino.
+`SPLICE_RENDER_ENGINE=ffmpeg`. Movable layers and keyframe animation require
+Kino; the legacy exporter rejects these rather than silently losing transforms.
+Normal builds and launches use Kino.
 Library callers should await `session.engine.dispose?.()` when their session
 ends; desktop, terminal and CLI entry points manage their workers automatically.
 
@@ -307,3 +354,33 @@ The standalone smoke copies the executable to a temporary directory without
 `node_modules`, then exercises edits, frames, contact sheets, export, and
 undo/redo. [Toolchain notes](docs/toolchain.md) record inspected API signatures
 and milestone verification.
+
+## Additional headless edits
+
+All editing surfaces share the same undoable commands. CLI edits default to
+agent origin and keep AI review markers; `--origin human` is explicit.
+
+```sh
+splice new film.splice.json --name "My film" --aspect auto --fps 30 --json
+splice duplicate film.splice.json --clips clip_1,clip_2 --json
+splice detach-audio film.splice.json --clip clip_1 --track A1 --json
+splice edit film.splice.json --command '{"type":"ADD_TRACK","track":{"id":"V3","kind":"overlay","muted":false,"locked":false}}' --json
+splice caption auto film.splice.json --clip clip_1 --language en --json
+splice export film.splice.json -o film.mp4 --resolution 1080 --fps 30 --quality standard --encoder software --json
+```
+
+`effects --props` accepts `fit`, `transform`, `keyframes`, `audioFadeInMs` and
+`audioFadeOutMs`. Transform fields are `x`, `y` (canvas-relative center), `scale`,
+`rotation` (degrees), `opacity`, and `crop` (`left/top/right/bottom` fractions).
+Keyframes add clip-relative `timeMs`; intermediate poses interpolate linearly.
+Caption add/update accepts `--x`, `--y`, `--font-size` (1080p-relative pixels) and
+`--width` (canvas fraction). MCP adds `edit_timeline` and `auto_caption`, while
+existing effects, caption and export actions accept the same properties.
+
+`node tools/check-long-project.ts <project.splice.json>` constructs a temporary
+30-minute timeline from real footage, checks random seeks and a short original-
+source export, and writes `dist/qa/long-project.json` without saving the source
+project. `node tools/check-windows-package.ts` runs native CLI, local ASR,
+Kino export, desktop backend and Rune offscreen checks with only System32 on PATH.
+This is an isolated-PATH host check, not a clean Windows VM or a physical
+long-duration audio-device synchronization measurement.

@@ -74,9 +74,9 @@ impl TextRenderer {
         let mut pix = tiny_skia::Pixmap::new(width, height)
             .ok_or_else(|| anyhow::anyhow!("Invalid caption surface size"))?;
         for c in captions {
-            let size = (height as f32 * 0.055).max(9.0);
+            let size = (height as f32 * (c.caption.font_size.unwrap_or(59.4)/1080.) as f32).max(9.0);
             let line = size * 1.3;
-            let safe = width as f32 * 0.8;
+            let safe = width as f32 * c.caption.max_width.unwrap_or(0.8) as f32;
             let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(size, line));
             buffer.set_size(Some(safe), None);
             let attrs = Attrs::new().family(Family::SansSerif).weight(Weight::BOLD);
@@ -114,12 +114,14 @@ impl TextRenderer {
             buffer.shape_until_scroll(&mut self.fonts, false);
             let lines = buffer.layout_runs().count().max(1);
             let text_h = lines as f32 * line;
-            let y = match c.caption.position.as_str() {
+            let default_y = match c.caption.position.as_str() {
                 "top" => height as f32 * 0.1,
                 "center" => (height as f32 - text_h) * 0.5,
                 _ => height as f32 * 0.9 - text_h,
             };
-            let x = width as f32 * 0.1;
+            let y = c.caption.y.map(|v|height as f32*v as f32-text_h*0.5).unwrap_or(default_y);
+            let center_x=width as f32*c.caption.x.unwrap_or(0.5) as f32;
+            let x=center_x-safe*0.5;
             if c.caption.style == "bold-box" || c.caption.style == "word-highlight" {
                 let maxw = buffer
                     .layout_runs()
@@ -127,7 +129,7 @@ impl TextRenderer {
                     .fold(0.0_f32, f32::max);
                 pill(
                     &mut pix,
-                    (width as f32 - maxw) * 0.5 - size * 0.35,
+                    center_x-maxw*0.5-size*0.35,
                     y - size * 0.15,
                     maxw + size * 0.7,
                     text_h + size * 0.3,

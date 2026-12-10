@@ -1,10 +1,10 @@
 import { dirname, resolve } from 'node:path';
-import { duration, validateProject } from '../schema.ts';
+import { duration, validateProject, transformAt } from '../schema.ts';
 import type { Project } from '../schema.ts';
 export interface KinoAsset { id: string; path: string; kind: string }
 interface Motion { from: number; to: number; easing: string }
-export interface KinoClip { id: string; trackId: string; assetId: string; timelineStartMs: number; sourceInMs: number; sourceOutMs: number; durationMs: number; speed: number; volume: number; fadeOutMs: number; viewport?: { width: number; height: number; anchorX: number; anchorY: number }; transform?: { x: Motion; y: Motion; scale: Motion }; transitionIn?: { type: string; durationMs: number } }
-export interface KinoTimeline { schemaVersion: number; canvas: { width: number; height: number; fps: number; background: string }; audio: { sampleRate: number; targetLufs: number; cutCrossfadeMs: number; normalizeMix: boolean }; assets: KinoAsset[]; tracks: { id: string; kind: string; zIndex: number; muted: boolean }[]; clips: KinoClip[]; captions: { id: string; startMs: number; endMs: number; text: string; style: string; position: string; accentColor: string }[] }
+export interface KinoClip { id: string; trackId: string; assetId: string; timelineStartMs: number; sourceInMs: number; sourceOutMs: number; durationMs: number; speed: number; volume: number; fadeOutMs: number; viewport?: { width: number; height: number; anchorX: number; anchorY: number; fit?: string; scale?: number; crop?: number[] }; keyframes?: {timeMs:number;x:number;y:number;scale:number;rotation:number;opacity:number;crop:number[]}[]; transform?: { x: Motion; y: Motion; scale: Motion; rotationDeg?: Motion; opacity?: Motion }; transitionIn?: { type: string; durationMs: number } }
+export interface KinoTimeline { schemaVersion: number; canvas: { width: number; height: number; fps: number; background: string }; audio: { sampleRate: number; targetLufs: number; cutCrossfadeMs: number; normalizeMix: boolean }; assets: KinoAsset[]; tracks: { id: string; kind: string; zIndex: number; muted: boolean }[]; clips: KinoClip[]; captions: { id: string; startMs: number; endMs: number; text: string; style: string; position: string; accentColor: string; x?:number; y?:number; fontSize?:number; maxWidth?:number }[] }
 const motion = (from: number, to = from): Motion => ({ from, to, easing: 'linear' });
 export function kinoTimeline(project: Project, projectPath: string, audioPaths = new Map<string, string>(), aspect?: '16:9' | '9:16'): KinoTimeline {
   validateProject(project); const p = project; let width = p.settings.width, height = p.settings.height;
@@ -12,20 +12,20 @@ export function kinoTimeline(project: Project, projectPath: string, audioPaths =
   const assets: KinoAsset[] = p.assets.map(a => ({ id: a.id, path: resolve(dirname(projectPath), a.path), kind: a.kind }));
   const occupied = new Set([...p.assets, ...p.clips, ...p.captions, ...p.tracks].map(item => item.id));
   const derivedId = (base: string): string => { let id = base; while (occupied.has(id)) id = '_' + id; occupied.add(id); return id; };
-  const tracks = p.tracks.map(t => ({ id: t.id, kind: t.kind, zIndex: t.id === 'V2' ? 1 : 0, muted: t.muted }));
+  const tracks = p.tracks.map((t,index) => ({ id: t.id, kind: t.kind, zIndex: t.kind==='overlay'?p.tracks.length-index:0, muted: t.muted }));
   const clips: KinoClip[] = []; const audioTrack = derivedId('__splice_audio'); tracks.push({ id: audioTrack, kind: 'audio', zIndex: 0, muted: false });
   for (const c of p.clips) {
     const track = p.tracks.find(t => t.id === c.trackId)!, asset = p.assets.find(a => a.id === c.assetId)!;
     const length = duration(c); if (length <= 0) continue;
     // Kino's track mute is audio-only; filtering preserves SPLICE's visual mute too.
-    if (!track.muted && c.trackId !== 'A1' && asset.kind !== 'audio') {
-      const overlay = c.trackId === 'V2', size = overlay ? c.overlay.scale : 1;
+    if (!track.muted && track.kind !== 'audio' && asset.kind !== 'audio') {
+      const overlay = track.kind === 'overlay', transformed=!!c.transform||!!c.keyframes?.length, size = transformed ? 1 : overlay ? c.overlay.scale : 1, pose = transformAt(c,0); const fit = c.fit || ((asset.height||0)>(asset.width||0)&&width>height?'contain':'cover');
       clips.push({ id: c.id, assetId: c.assetId, trackId: c.trackId, timelineStartMs: c.timelineStartMs, sourceInMs: c.sourceInMs, sourceOutMs: c.sourceOutMs, durationMs: length, speed: c.speed, volume: 0, fadeOutMs: c.fadeOutMs || 0,
-        viewport: { width: size, height: size, anchorX: c.zoom.x, anchorY: c.zoom.y }, transform: { x: motion(overlay ? c.overlay.x + size / 2 : .5), y: motion(overlay ? c.overlay.y + size / 2 : .5), scale: motion(c.zoom.scale, c.zoom.targetScale) },
-        ...(c.transitionIn.type === 'fade' ? { transitionIn: { type: 'crossfade', durationMs: c.transitionIn.durationMs } } : {}) });
+        viewport: { width: size, height: size, anchorX: c.zoom.x, anchorY: c.zoom.y, fit, scale: transformed ? pose.scale : 1, crop: [pose.crop.left,pose.crop.top,pose.crop.right,pose.crop.bottom] }, keyframes: c.keyframes?.map(k=>({...k,crop:[k.crop.left,k.crop.top,k.crop.right,k.crop.bottom]})), transform: { x: motion(pose.x), y: motion(pose.y), scale: motion(c.zoom.scale, c.zoom.targetScale), rotationDeg:motion(pose.rotation), opacity:motion(pose.opacity) },
+        ...(c.transitionIn.type !== 'none' ? { transitionIn: { type: c.transitionIn.type==='dissolve'?'dissolve':'crossfade', durationMs: c.transitionIn.durationMs } } : {}) });
     }
     const prepared = audioPaths.get(c.id);
-    if (!track.muted && asset.hasAudio && c.volume > 0 && prepared) {
+    if (!track.muted && asset.hasAudio && !c.audioDetached && c.volume > 0 && prepared) {
       const id = derivedId(`__splice_audio_${c.id}`); assets.push({ id, path: prepared, kind: 'audio' });
       clips.push({ id, trackId: audioTrack, assetId: id, timelineStartMs: c.timelineStartMs, sourceInMs: 0, sourceOutMs: length, durationMs: length, speed: 1, volume: c.volume, fadeOutMs: 0 });
     }

@@ -224,8 +224,10 @@ impl VideoDecoder for FfmpegBackend {
             .as_array()
             .and_then(|s| s.iter().find(|s| s["codec_type"] == "video"))
             .context("Asset has no video stream")?;
-        let sw = stream["width"].as_u64().context("Missing video width")? as u32;
-        let sh = stream["height"].as_u64().context("Missing video height")? as u32;
+        let mut sw = stream["width"].as_u64().context("Missing video width")? as u32;
+        let mut sh = stream["height"].as_u64().context("Missing video height")? as u32;
+        let rotation=stream["side_data_list"].as_array().and_then(|items|items.iter().find_map(|v|v["rotation"].as_f64())).or_else(||stream["tags"]["rotate"].as_str().and_then(|v|v.parse::<f64>().ok())).unwrap_or(0.);
+        if (rotation.round() as i64).rem_euclid(180)==90 {std::mem::swap(&mut sw,&mut sh);}
         let is_vfr = probe["isVfr"] == true;
         let rate = if is_vfr {
             self.target_exact_fps
@@ -431,6 +433,9 @@ impl FfmpegEncoder {
         fps: impl Into<f64>,
         encoder: &str,
     ) -> Result<Self> {
+        Self::with_quality(path,width,height,fps,encoder,18)
+    }
+    pub fn with_quality(path:&Path,width:u32,height:u32,fps:impl Into<f64>,encoder:&str,crf:u8)->Result<Self>{
         let fps = fps.into();
         anyhow::ensure!(
             width % 2 == 0 && height % 2 == 0,
@@ -464,10 +469,11 @@ impl FfmpegEncoder {
             "2",
         ]);
         if encoder == "libx264" {
-            c.args(["-preset", "veryfast", "-crf", "18", "-sc_threshold", "0"]);
+            c.args(["-preset", "veryfast", "-crf", &crf.to_string(), "-sc_threshold", "0"]);
         } else if encoder == "h264_nvenc" {
-            c.args(["-preset", "p4", "-cq", "20"]);
+            c.args(["-preset", "p4", "-cq", &crf.to_string()]);
         }
+        if encoder!="libx264"&&encoder!="h264_nvenc"{let bitrate=(width as f64*height as f64*fps*if crf<=18{0.12}else if crf<=22{0.08}else{0.04}).round() as u64;c.args(["-b:v",&bitrate.to_string()]);}
         let mut child = c
             .arg(path)
             .stdin(Stdio::piped())
