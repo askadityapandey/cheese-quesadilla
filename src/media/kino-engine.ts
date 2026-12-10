@@ -13,12 +13,19 @@ export class KinoRenderEngine extends FfmpegRenderEngine {
   name = 'kino'; compositedPreview = true;
   preview = new KinoRpc(); renderer = new KinoRpc(); software = new KinoRpc('libx264');
   lastExport: KinoResult | null = null;
+  frameProject: Project | null = null; frameSignature = ''; frameCache = new Map<string, Uint8Array>();
   async renderProjectFrame(project: Project, timeMs: number, width: number, height: number): Promise<Uint8Array> {
-    const timeline = kinoTimeline(project, this.projectPath); let scale = width / timeline.canvas.width;
+    const signature = JSON.stringify([this.projectPath, project.settings, project.assets.map(a => [a.id,a.path,a.proxyPath,a.kind,a.durationMs]), project.tracks, project.clips, project.captions]);
+    if (this.frameProject !== project || this.frameSignature !== signature) { this.frameCache.clear(); this.frameProject = project; this.frameSignature = signature; }
+    const at = Math.round(Math.max(0, timeMs)), key = `${at}:${width}:${height}`;
+    const cached = this.frameCache.get(key); if (cached) { this.frameCache.delete(key); this.frameCache.set(key, cached); return cached; }
+    const previewProject = { ...project, assets: project.assets.map(a => a.proxyPath && existsSync(this.mediaPath(a.proxyPath)) ? { ...a, path: a.proxyPath } : a) };
+    const timeline = kinoTimeline(previewProject, this.projectPath); let scale = width / timeline.canvas.width;
     if (scale > 2 || Math.round(timeline.canvas.height * scale) !== height) { timeline.canvas.width = width; timeline.canvas.height = height; scale = 1; }
-    const frame = await this.preview.call('frame.render', { timeline, atMs: Math.round(Math.max(0, timeMs)), scale, format: 'rgba' });
+    const frame = await this.preview.call('frame.render', { timeline, atMs: at, scale, format: 'rgba' });
     if (frame.width !== width || frame.height !== height || !frame.rgbaBase64) throw new Error('Kino returned unexpected preview dimensions');
-    const pixels = Buffer.from(frame.rgbaBase64, 'base64'); if (pixels.length !== width * height * 4) throw new Error('Kino returned an incomplete RGBA frame'); return pixels;
+    const pixels = Buffer.from(frame.rgbaBase64, 'base64'); if (pixels.length !== width * height * 4) throw new Error('Kino returned an incomplete RGBA frame');
+    if (this.frameProject === project && this.frameSignature === signature) { this.frameCache.set(key, pixels); while (this.frameCache.size > 32) this.frameCache.delete(this.frameCache.keys().next().value!); } return pixels;
   }
   async prepareAudio(project: Project): Promise<Map<string, string>> {
     const paths = new Map<string, string>(), cacheDir = this.cacheDir; mkdirSync(cacheDir, { recursive: true });
@@ -60,5 +67,6 @@ export class KinoRenderEngine extends FfmpegRenderEngine {
     const timeline = kinoTimeline(project, this.projectPath); mkdirSync(dirname(resolve(output)), { recursive: true });
     const result = await this.renderer.call('frame.contact_sheet', { timeline, fromMs, toMs, cols, count, scale: Math.min(1, 960 / timeline.canvas.width), outputPath: resolve(output) }); return result.outputPath || resolve(output);
   }
+  rebase(projectPath: string): void { super.rebase(projectPath); this.frameProject = null; this.frameCache.clear(); }
   async dispose(): Promise<void> { await Promise.all([this.preview.close(), this.renderer.close(), this.software.close()]); }
 }

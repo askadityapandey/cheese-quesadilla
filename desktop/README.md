@@ -28,3 +28,32 @@ change the user's default toolchain. Development builds can locate the engine
 in this repository's `dist` directory. Packaged builds prefer the sibling
 executable and need neither Node nor the source tree. Ship `kino.exe` alongside
 the desktop and session executables.
+
+The branded launch alias is `dist/cheese-quesadilla.exe`. Original 7×7 icons
+in `icons.rs` are painted on a two-point grid; the UI uses neutral grays and
+monospaced control labels. Thumbnail messages are decoded off the window thread
+and retain only three samples per asset. Drag geometry snaps either clip edge
+within eight screen points, previews trim bounds and commits one shared command
+on release. Track locks and overlap validation remain enforced by the core.
+
+Large videos prepare 640px all-intra proxies at their source rate (capped at
+60 fps), using unique temporary artifacts under the project cache. Only Kino's
+preview timeline substitutes these paths; export and vision use originals.
+The preview cache is bounded to 32 compositions and invalidates on visual edits,
+including callers mutating a project in place. Pending seeks coalesce; closing
+the player suppresses late frames. Decode failures pause playback with retry.
+
+`Recovery` checkpoints desktop edits separately from explicit saves. Drafts
+include undo/redo and agent-review state and are offered only when their saved
+base matches the current project file. Explicit discard removes the draft;
+relink is an undoable core edit with media-kind and source-range validation.
+Desktop exports report progress, reject concurrent requests, retain completion
+or error details and allow an explicit retry from the current timeline.
+
+The desktop build wrapper uses optimization level 1 and eight codegen units for
+the final UI crate, retaining thin LTO for the cached Rune bitcode. Dependencies
+keep their optimized release artifacts. Direct
+`cargo build --release` still uses the size-focused manifest profile.
+For changes confined to the Rust UI, `npm run build:desktop -- --desktop-only`
+reuses the already-built session and Kino executables. Use the full build after
+changing TypeScript or the media engine.

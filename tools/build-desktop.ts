@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync } from 'node:fs';
+import { copyFileSync, mkdirSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 const env = { ...process.env, CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS || '1', CARGO_TARGET_DIR: process.env.CARGO_TARGET_DIR || join(process.env.LOCALAPPDATA || tmpdir(), 'splice-desktop-build') };
@@ -7,9 +7,13 @@ function run(command: string, args: string[]): void {
   const r = spawnSync(command, args, { stdio: 'inherit', windowsHide: true, env });
   if (r.error) throw r.error; if (r.status) process.exit(r.status);
 }
-run(process.execPath, ['tools/build.ts', '--out', 'dist/splice-engine.exe']);
+if (!process.argv.includes('--desktop-only')) run(process.execPath, ['tools/build.ts', '--out', 'dist/splice-engine.exe']);
+else for (const file of ['dist/splice-engine.exe', 'dist/kino.exe']) if (!existsSync(file)) throw new Error(`${file} is missing; run a full build first`);
 copyFileSync('dist/splice-engine.exe', 'dist/splice.exe');
-run('cargo', ['+1.99.1', 'build', '--locked', '--release', '--manifest-path', 'desktop/Cargo.toml']);
+// Keep thin LTO compatible with the cached Rune bitcode, and distribute the UI
+// crate across codegen units instead of the slow size-focused single unit.
+run('cargo', ['+1.99.1', 'rustc', '--locked', '--release', '--manifest-path', 'desktop/Cargo.toml', '--bin', 'splice-desktop', '--', '-C', 'opt-level=1', '-C', 'codegen-units=8']);
 mkdirSync('dist', { recursive: true });
 copyFileSync(join(env.CARGO_TARGET_DIR, 'release', 'splice-desktop.exe'), resolve('dist/splice-desktop.exe'));
-console.log('Built dist/splice-desktop.exe + dist/splice-engine.exe + dist/kino.exe. Keep all three files together.');
+copyFileSync(join(env.CARGO_TARGET_DIR, 'release', 'splice-desktop.exe'), resolve('dist/cheese-quesadilla.exe'));
+console.log('Built dist/cheese-quesadilla.exe + dist/splice-engine.exe + dist/kino.exe. Keep all three files together.');

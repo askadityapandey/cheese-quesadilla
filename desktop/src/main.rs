@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod bridge;
+mod icons;
 use bridge::Bridge;
 use rune::{
     App, AppSpec, CloseResponse, Color, Cursor, Cx, Drag, El, FileDialogOptions, Key, KeyEvent,
@@ -7,14 +8,19 @@ use rune::{
 };
 use rune::{color::hex, tok::type_};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 fn color(s: &str) -> Color {
     hex(s).unwrap()
 }
 fn label(s: impl Into<String>) -> El {
-    text(s.into()).font(type_::LABEL).color(color("#e8e8ef"))
+    text(s.into())
+        .font(type_::LABEL.mono())
+        .color(color("#e8e8e8"))
 }
 fn muted(s: impl Into<String>) -> El {
-    text(s.into()).font(type_::LABEL).color(color("#8e92a6"))
+    text(s.into())
+        .font(type_::LABEL.mono())
+        .color(color("#909090"))
 }
 fn arr(v: &Value) -> Vec<Value> {
     v.as_array().cloned().unwrap_or_default()
@@ -41,30 +47,45 @@ fn button(
     f: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
     let title = title.into();
-    el().key(key.into())
+    let key = key.into();
+    let mut face = row().gap(7.).center_y();
+    if let Some(icon) = icons::for_key(&key) {
+        face = face.child(icons::glyph(if key == "play" && title == "Pause" {
+            "pause"
+        } else {
+            icon
+        }));
+    }
+    if key != "undo" && key != "redo" {
+        face = face.child(label(title.clone()));
+    }
+    el().key(key)
         .role("button")
         .label(title.clone())
+        .help(title.clone())
         .focusable(true)
         .h(32.)
         .px(12.)
         .center()
-        .radius(7.)
-        .clip_rounded(7.)
-        .fill(color("#252733"))
-        .hover(color("#37394a"))
+        .radius(3.)
+        .clip_rounded(3.)
+        .fill(color("#202020"))
+        .hover(color("#333333"))
         .cursor(Cursor::Pointer)
-        .child(label(title))
+        .child(face)
         .on_press(f)
 }
 fn primary(key: &str, title: &str, f: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     button(key, title, f)
-        .fill(color("#6549d5"))
-        .hover(color("#8060ed"))
+        .border(1., color("#888888"))
+        .fill(color("#383838"))
+        .hover(color("#505050"))
 }
 struct State {
     data: Value,
     pixels: Pixels,
     bridge: Option<Bridge>,
+    wake: Option<Waker>,
     error: String,
     modal: String,
     caption: TextEdit,
@@ -74,6 +95,14 @@ struct State {
     caption_style: String,
     caption_position: String,
     zoom: f32,
+    snap: bool,
+    snap_at: Option<f64>,
+    drag_mode: String,
+    drag_track: String,
+    thumb: HashMap<String, Pixels>,
+    export_aspect: String,
+    export_preset: String,
+    slider: Option<(String, f64)>,
     drag: Option<String>,
     ghost: f64,
     pending_path: Option<String>,
@@ -87,15 +116,24 @@ impl Default for State {
             data: json!({"timeline":{"name":"Untitled","tracks":[{"id":"V2"},{"id":"V1"},{"id":"A1"},{"id":"T1"}],"status":"Connecting to editing engine…"}}),
             pixels: Pixels::new(),
             bridge: None,
+            wake: None,
             error: String::new(),
             modal: String::new(),
             caption: TextEdit::new(""),
-            start: TextEdit::new("0"),
-            end: TextEdit::new("2000"),
+            start: TextEdit::new("0.000"),
+            end: TextEdit::new("2.000"),
             caption_id: String::new(),
             caption_style: "bold-box".into(),
             caption_position: "bottom".into(),
             zoom: 1.,
+            snap: true,
+            snap_at: None,
+            drag_mode: String::new(),
+            drag_track: String::new(),
+            thumb: HashMap::new(),
+            export_aspect: "16:9".into(),
+            export_preset: "auto".into(),
+            slider: None,
             drag: None,
             ghost: 0.,
             pending_path: None,
@@ -136,25 +174,21 @@ impl State {
         let at = num(&self.timeline()["playheadMs"]);
         self.caption_id = c.map(|x| string(&x["id"])).unwrap_or_default();
         self.caption = TextEdit::new(c.map(|x| string(&x["text"])).unwrap_or_default());
-        self.start = TextEdit::new(
-            c.map(|x| num(&x["startMs"]))
-                .unwrap_or(at)
-                .round()
-                .to_string(),
-        );
-        self.end = TextEdit::new(
-            c.map(|x| num(&x["endMs"]))
-                .unwrap_or(at + 2000.)
-                .round()
-                .to_string(),
-        );
+        self.start = TextEdit::new(format!(
+            "{:.3}",
+            c.map(|x| num(&x["startMs"])).unwrap_or(at) / 1000.
+        ));
+        self.end = TextEdit::new(format!(
+            "{:.3}",
+            c.map(|x| num(&x["endMs"])).unwrap_or(at + 2000.) / 1000.
+        ));
         self.caption_style = c.map(|x| string(&x["style"])).unwrap_or("bold-box".into());
         self.caption_position = c.map(|x| string(&x["position"])).unwrap_or("bottom".into());
         self.modal = "caption".into();
     }
     fn caption_save(&mut self) {
-        match (self.start.text.parse::<u64>(), self.end.text.parse::<u64>()) {
-            (Ok(a), Ok(b)) if b > a && !self.caption.text.trim().is_empty() => {
+        match (parse_time(&self.start.text), parse_time(&self.end.text)) {
+            (Some(a), Some(b)) if b > a && !self.caption.text.trim().is_empty() => {
                 let props = json!({"startMs":a,"endMs":b,"text":self.caption.text,"style":self.caption_style,"position":self.caption_position});
                 if self.caption_id.is_empty() {
                     let mut cap = props;
@@ -171,7 +205,9 @@ impl State {
                 }
                 self.modal.clear();
             }
-            _ => self.error = "Enter text and an end greater than the start (milliseconds).".into(),
+            _ => self.error =
+                "Enter caption text and an end after the start. Times are in seconds (or mm:ss)."
+                    .into(),
         }
     }
     fn props(&mut self, props: Value) {
@@ -181,6 +217,7 @@ impl State {
     }
 }
 fn setup(s: &mut State, wake: Waker) {
+    s.wake = Some(wake.clone());
     if s.demo {
         return;
     }
@@ -203,11 +240,20 @@ fn setup(s: &mut State, wake: Waker) {
 }
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let Some(b) = &s.bridge else { return false };
-    let (state, frame, error) = {
+    let (state, frame, error, thumbnails) = {
         let mut i = b.inbox.lock().unwrap();
-        (i.state.take(), i.frame.take(), i.error.take())
+        (
+            i.state.take(),
+            i.frame.take(),
+            i.error.take(),
+            std::mem::take(&mut i.thumbnails),
+        )
     };
-    let changed = state.is_some() || frame.is_some() || error.is_some();
+    let changed = state.is_some() || frame.is_some() || error.is_some() || !thumbnails.is_empty();
+    for (key, (w, h, data)) in thumbnails {
+        let pixels = s.thumb.entry(key).or_insert_with(Pixels::new);
+        pixels.set(w, h, data);
+    }
     if let Some(v) = state {
         s.data = v;
     }
@@ -246,7 +292,7 @@ fn save(s: &mut State, _: &mut Tx) {
 fn save_as(_: &mut State, tx: &mut Tx) {
     tx.save_file(
         FileDialogOptions {
-            title: "Save SPLICE project as".into(),
+            title: "Save project as".into(),
             file_name: Some("project.splice.json".into()),
             filters: vec![("SPLICE project".into(), vec!["json".into()])],
             ..Default::default()
@@ -269,6 +315,10 @@ fn export(_: &mut State, tx: &mut Tx) {
         |s: &mut State, r, _| match r {
             Ok(Some(p)) => {
                 s.pending_path = Some(p.to_string_lossy().into());
+                s.export_aspect = s.timeline()["settings"]["aspect"]
+                    .as_str()
+                    .unwrap_or("16:9")
+                    .into();
                 s.modal = "export".into();
             }
             Err(e) => s.error = e.to_string(),
@@ -279,7 +329,7 @@ fn export(_: &mut State, tx: &mut Tx) {
 fn open(_: &mut State, tx: &mut Tx) {
     tx.open_file(
         FileDialogOptions {
-            title: "Open SPLICE project".into(),
+            title: "Open project".into(),
             filters: vec![("SPLICE project".into(), vec!["json".into()])],
             ..Default::default()
         },
@@ -293,14 +343,166 @@ fn open(_: &mut State, tx: &mut Tx) {
         },
     );
 }
+fn parse_time(input: &str) -> Option<u64> {
+    let parts = input.trim().split(':').collect::<Vec<_>>();
+    if parts.is_empty() || parts.len() > 3 {
+        return None;
+    }
+    let mut seconds = 0.;
+    for (i, part) in parts.iter().enumerate() {
+        let value = part.parse::<f64>().ok()?;
+        if !value.is_finite() || value < 0. || (i > 0 && value >= 60.) {
+            return None;
+        }
+        seconds = seconds * 60. + value;
+    }
+    if seconds > 9_007_199_254_740. {
+        return None;
+    }
+    Some((seconds * 1000.).round() as u64)
+}
+fn relink(_: &mut State, tx: &mut Tx, asset_id: String) {
+    tx.open_file(
+        FileDialogOptions {
+            title: "Locate replacement media".into(),
+            ..Default::default()
+        },
+        move |s: &mut State, r, _| match r {
+            Ok(Some(p)) => {
+                s.send(json!({"action":"relink","assetId":asset_id,"path":p.to_string_lossy()}))
+            }
+            Err(e) => s.error = e.to_string(),
+            _ => {}
+        },
+    );
+}
+fn notices(s: &State) -> El {
+    let mut notices = col().w_full().gap(1.);
+    if !string(&s.data["previewError"]).is_empty() && arr(&s.data["missingAssets"]).is_empty() {
+        notices = notices.child(
+            row()
+                .h(42.)
+                .px(16.)
+                .gap(12.)
+                .center_y()
+                .fill(color("#252525"))
+                .child(
+                    label(format!(
+                        "[ ! ] Preview paused: {}",
+                        string(&s.data["previewError"])
+                    ))
+                    .grow(1.),
+                )
+                .child(button("retry-preview", "Retry preview", |s, _| {
+                    s.send(json!({"action":"retry_preview"}))
+                })),
+        );
+    }
+    if !s.data["recovery"].is_null() {
+        notices = notices.child(
+            row()
+                .key("recovery-notice")
+                .h(44.)
+                .px(16.)
+                .gap(12.)
+                .center_y()
+                .fill(color("#292929"))
+                .child(label("[ ! ] Unsaved draft found"))
+                .child(muted(string(&s.data["recovery"]["savedAt"])).grow(1.))
+                .child(button("recover", "Restore draft", |s, _| {
+                    s.send(json!({"action":"recover"}))
+                }))
+                .child(button("discard-recovery", "Discard draft", |s, _| {
+                    s.send(json!({"action":"discard_recovery"}))
+                })),
+        );
+    }
+    let missing = arr(&s.data["missingAssets"]);
+    if !missing.is_empty() {
+        notices = notices.child(
+            row()
+                .h(40.)
+                .px(16.)
+                .gap(12.)
+                .center_y()
+                .fill(color("#252525"))
+                .child(label(format!(
+                    "[ ! ] {} missing media file(s). Locate them in the library to continue.",
+                    missing.len()
+                ))),
+        );
+    }
+    if let Some(job) = arr(&s.data["jobs"])
+        .iter()
+        .rev()
+        .find(|j| j["action"] == "export_video")
+    {
+        let state = string(&job["status"]);
+        let mut banner = row()
+            .key("export-status")
+            .h(42.)
+            .px(16.)
+            .gap(12.)
+            .center_y()
+            .fill(color("#252525"));
+        banner = banner
+            .child(label(if state == "running" {
+                format!("[ > ] Exporting / {:.0}%", num(&s.data["exportProgress"]))
+            } else if state == "complete" {
+                "[ x ] Export complete".into()
+            } else {
+                "[ ! ] Export failed".into()
+            }))
+            .child(
+                muted(if state == "running" {
+                    string(&s.timeline()["status"])
+                } else {
+                    string(&job["result"])
+                })
+                .grow(1.),
+            );
+        if state == "failed" && s.data["canRetryExport"] == true {
+            banner = banner.child(button("retry-export", "Retry export", |s, _| {
+                s.send(json!({"action":"retry_export"}))
+            }));
+        }
+        notices = notices.child(banner);
+    }
+    if !s.error.is_empty() {
+        notices = notices.child(
+            row()
+                .h(44.)
+                .px(16.)
+                .gap(12.)
+                .center_y()
+                .fill(color("#292929"))
+                .child(label(format!("[ ! ] {}", s.error)).grow(1.))
+                .child(button("reconnect", "Reconnect", |s, _| {
+                    let path = string(&s.data["path"]);
+                    if !path.is_empty() {
+                        s.bridge.take();
+                        match Bridge::start(&path, s.wake.as_ref().unwrap().clone()) {
+                            Ok(b) => {
+                                s.bridge = Some(b);
+                                s.error.clear();
+                            }
+                            Err(e) => s.error = e,
+                        }
+                    }
+                }))
+                .child(button("dismiss-error", "Dismiss", |s, _| s.error.clear())),
+        );
+    }
+    notices
+}
 fn header(s: &State) -> El {
     row()
         .h(66.)
         .px(20.)
         .gap(12.)
         .center_y()
-        .fill(color("#15161e"))
-        .child(text("SPLICE").font(type_::TITLE).color(color("#bca7ff")))
+        .fill(color("#101010"))
+        .child(text("[ cq ]").font(type_::TITLE).color(color("#eeeeee")))
         .child(
             col()
                 .gap(3.)
@@ -311,10 +513,10 @@ fn header(s: &State) -> El {
                     s.timeline()["name"].as_str().unwrap_or("Untitled"),
                     if s.data["dirty"] == true { " •" } else { "" }
                 )))
-                .child(muted("LOCAL STUDIO  /  NATIVE")),
+                .child(muted("CHEESE QUESADILLA / LOCAL EDITOR")),
         )
         .child(button("open", "Open", open))
-        .child(button("import", "+ Import", import))
+        .child(button("import", "Import", import))
         .child(
             button("undo", "Undo", |s, _| s.edit(json!({"type":"UNDO"})))
                 .disabled(s.data["canUndo"] != true),
@@ -332,14 +534,43 @@ fn library(s: &State) -> El {
     for a in arr(&s.timeline()["assets"]) {
         let id = string(&a["id"]);
         let audio = a["kind"] == "audio";
-        list=list.child(button(format!("asset-{id}"),format!("{}  {}",if audio{"♫"}else{"▣"},name(a["path"].as_str().unwrap_or("Media"))),move|s,_|s.edit(json!({"type":"ADD_CLIP","assetId":id,"trackId":if audio{"A1"}else{"V1"},"timelineStartMs":s.timeline()["playheadMs"]}))).h(48.));
+        let place = id.clone();
+        let mut card = col().gap(6.).padding(8.).w_full().fill(color("#202020")).radius(3.)
+            .hover(color("#292929")).focusable(true).key(format!("asset-{id}")).role("button").label(format!("Place {} at playhead",name(a["path"].as_str().unwrap_or("Media"))))
+            .cursor(Cursor::Pointer).on_press(move |s: &mut State,_: &mut Tx| s.edit(json!({"type":"ADD_CLIP","assetId":place,"trackId":if audio{"A1"}else{"V1"},"timelineStartMs":s.timeline()["playheadMs"]})));
+        if let Some(pixels) = s.thumb.get(&format!("{id}-1")) {
+            card = card.child(el().w_full().h(82.).pixels(pixels));
+        } else {
+            card = card.child(el().w_full().h(42.).center().child(icons::glyph(if audio {
+                "audio"
+            } else {
+                "video"
+            })));
+        }
+        card = card
+            .child(label(name(a["path"].as_str().unwrap_or("Media"))))
+            .child(muted(format!(
+                "{} / {}",
+                if audio { "AUDIO" } else { "VIDEO" },
+                clock(num(&a["durationMs"]))
+            )));
+        let missing = arr(&s.data["missingAssets"]).iter().any(|m| m["id"] == id);
+        if missing {
+            let asset_id = id.clone();
+            card = card.child(button(
+                format!("relink-{id}"),
+                "[ ! ] Locate file",
+                move |s, tx| relink(s, tx, asset_id.clone()),
+            ));
+        }
+        list = list.child(card);
     }
     col()
         .w(224.)
         .min_h(0.)
         .padding(14.)
         .gap(14.)
-        .fill(color("#181921"))
+        .fill(color("#141414"))
         .child(label("MEDIA LIBRARY"))
         .child(muted(format!(
             "{} assets · click to place",
@@ -352,7 +583,9 @@ fn library(s: &State) -> El {
                 .scroll(Default::default())
                 .child(list),
         )
-        .child(muted("Drop files anywhere\nto import into your project."))
+        .child(muted(
+            "[ + ] Drop files anywhere\nVideo / audio / images / SRT",
+        ))
         .child(button("library-import", "Browse files…", import))
 }
 fn viewer(s: &State) -> El {
@@ -366,7 +599,7 @@ fn viewer(s: &State) -> El {
         .key("preview-image")
         .aspect_fit(aspect)
         .pixels(&s.pixels)
-        .fill(color("#06070b"));
+        .fill(color("#080808"));
     if arr(&t["assets"]).is_empty() {
         image = image.child(
             col()
@@ -375,11 +608,11 @@ fn viewer(s: &State) -> El {
                 .center()
                 .gap(14.)
                 .child(
-                    text("Your next story starts here")
+                    text("[ + ] Your first cut")
                         .font(type_::TITLE)
-                        .color(color("#c8c5db")),
+                        .color(color("#cccccc")),
                 )
-                .child(muted("Import a clip, then click or drag to edit."))
+                .child(muted("Drop a video here. Trim it. Tell your story."))
                 .child(primary("empty-import", "+ Import media", import)),
         );
     }
@@ -460,6 +693,12 @@ fn viewer(s: &State) -> El {
                     },
                     |s, _| s.send(json!({"action":"play"})),
                 ))
+                .child(button("step-back", "<", |s, _| {
+                    s.send(json!({"action":"seek","timeMs":frame_time(s,-1.)}))
+                }))
+                .child(button("step-next", ">", |s, _| {
+                    s.send(json!({"action":"seek","timeMs":frame_time(s,1.)}))
+                }))
                 .child(label(clock(at)))
                 .child(muted(format!("/ {}", clock(num(&t["durationMs"]))))),
         )
@@ -519,6 +758,42 @@ fn nested_property(
             }
         }))
 }
+fn volume_slider(s: &State, c: &Value) -> El {
+    let volume = s
+        .slider
+        .as_ref()
+        .filter(|(id, _)| id == &string(&c["id"]))
+        .map(|(_, v)| *v)
+        .unwrap_or(num(&c["volume"]));
+    col()
+        .gap(6.)
+        .w_full()
+        .child(muted(format!("VOLUME / {:.0}%", volume * 100.)))
+        .child(
+            el().key("volume-slider")
+                .w_full()
+                .h(24.)
+                .cursor(Cursor::ResizeEw)
+                .help("Drag to adjust volume from 0% to 200%.")
+                .child(el().absolute(0., 10.).w_full().h(4.).fill(color("#333333")))
+                .child(
+                    el().absolute((volume / 2. * 200.) as f32, 4.)
+                        .size(8., 16.)
+                        .fill(color("#eeeeee")),
+                )
+                .on_drag(|s: &mut State, d: &mut Drag, _| {
+                    let value = (d.x / d.w.max(1.) * 2.).clamp(0., 2.) as f64;
+                    if d.phase == Phase::Up {
+                        if !d.cancelled() {
+                            s.props(json!({"volume":(value*100.).round()/100.}));
+                        }
+                        s.slider = None;
+                    } else if let Some(c) = s.selected() {
+                        s.slider = Some((string(&c["id"]), value));
+                    }
+                }),
+        )
+}
 fn inspector(s: &State) -> El {
     let mut content = col().gap(12.).w_full();
     if let Some(c) = s.selected() {
@@ -529,7 +804,7 @@ fn inspector(s: &State) -> El {
         let trim_in = id.clone();
         let trim_out = id.clone();
         content=content.child(label(format!("CLIP  {id}"))).child(muted(format!("{} — {}",clock(num(&c["timelineStartMs"])),clock(num(&c["timelineStartMs"])+num(&c["durationMs"])))))
- .child(property("speed","Speed",num(&c["speed"]),0.25,0.25,4.,"speed")).child(property("volume","Volume",num(&c["volume"]),0.1,0.,2.,"volume"))
+ .child(property("speed","Speed",num(&c["speed"]),0.25,0.25,4.,"speed")).child(volume_slider(s,&c))
  .child(button("normalize",if c["normalizeLufs"]==true{"✓ Loudness normalized"}else{"Normalize loudness"},|s,_|{if let Some(c)=s.selected(){s.props(json!({"normalizeLufs":c["normalizeLufs"]!=true}));}}))
  .child(row().gap(6.).child(button("zoom-out","Zoom −",|s,_|{if let Some(c)=s.selected(){let mut z=c["zoom"].clone();z["scale"]=json!((num(&z["scale"])-0.1).max(1.));z["targetScale"]=z["scale"].clone();s.props(json!({"zoom":z}));}})).child(button("zoom-in","Zoom +",|s,_|{if let Some(c)=s.selected(){let mut z=c["zoom"].clone();z["scale"]=json!((num(&z["scale"])+0.1).min(8.));z["targetScale"]=z["scale"].clone();s.props(json!({"zoom":z}));}})))
  .child(button("fade-in","Toggle 300ms fade in",|s,_|{if let Some(c)=s.selected(){s.props(json!({"transitionIn":{"type":if c["transitionIn"]["type"]=="fade"{"none"}else{"fade"},"durationMs":300}}));}}))
@@ -602,7 +877,7 @@ fn inspector(s: &State) -> El {
     col()
         .w(252.)
         .min_h(0.)
-        .fill(color("#181921"))
+        .fill(color("#141414"))
         .padding(14.)
         .gap(14.)
         .child(label("INSPECTOR"))
@@ -613,9 +888,41 @@ fn inspector(s: &State) -> El {
                 .scroll(Default::default())
                 .child(content),
         )
-        .child(button("add-caption", "+ Add caption", |s, _| {
+        .child(button("add-caption", "Caption", |s, _| {
             s.caption_open(None)
         }))
+}
+fn snap_time(s: &State, id: &str, wanted: f64, length: f64) -> (f64, Option<f64>) {
+    let fps = num(&s.timeline()["settings"]["fps"]).max(1.);
+    let mut best = (wanted.max(0.) * fps / 1000.).round() * 1000. / fps;
+    let mut mark = None;
+    let mut distance = 8. * 20. / s.zoom as f64;
+    if s.snap {
+        let mut edges = vec![0., num(&s.timeline()["playheadMs"])];
+        for c in arr(&s.timeline()["clips"]) {
+            if c["id"] != id {
+                let a = num(&c["timelineStartMs"]);
+                edges.extend([a, a + num(&c["durationMs"])]);
+            }
+        }
+        for c in arr(&s.timeline()["captions"]) {
+            if c["id"] != id {
+                edges.extend([num(&c["startMs"]), num(&c["endMs"])]);
+            }
+        }
+        for edge in edges {
+            for offset in [0., length] {
+                let candidate = edge - offset;
+                let d = (wanted - candidate).abs();
+                if candidate >= 0. && d < distance {
+                    best = candidate;
+                    mark = Some(edge);
+                    distance = d;
+                }
+            }
+        }
+    }
+    (best.max(0.).round(), mark)
 }
 fn drag_clip(
     s: &mut State,
@@ -626,26 +933,111 @@ fn drag_clip(
     source: f64,
     speed: f64,
 ) {
-    match d.phase {
-        Phase::Down => {
-            s.send(json!({"action":"select","clipId":id}));
-            s.drag = Some(id.into());
-            s.ghost = 0.;
+    if d.phase == Phase::Down {
+        if s.data["playing"] == true {
+            s.send(json!({"action":"play"}));
         }
-        Phase::Move => s.ghost = d.dx as f64 / s.zoom as f64 * 20.,
-        Phase::Up => {
-            if !d.cancelled() && d.dx.abs() > 3. {
-                let delta = d.dx as f64 / s.zoom as f64 * 20.;
-                if mode == "move" {
-                    s.edit(json!({"type":"MOVE_CLIP","clipId":id,"timeMs":(original+delta).max(0.).round(),"snapMs":100}));
-                } else {
-                    s.edit(json!({"type":mode,"clipId":id,"sourceMs":(source+delta*speed).max(0.).round()}));
+        s.send(json!({"action":"select","clipId":id}));
+        s.drag = Some(id.into());
+        s.drag_mode = mode.into();
+        s.ghost = 0.;
+        s.snap_at = None;
+        s.drag_track = arr(&s.timeline()["clips"])
+            .iter()
+            .find(|c| c["id"] == id)
+            .map(|c| string(&c["trackId"]))
+            .unwrap_or_default();
+        return;
+    }
+    let Some(c) = arr(&s.timeline()["clips"])
+        .into_iter()
+        .find(|c| c["id"] == id)
+    else {
+        return;
+    };
+    let length = num(&c["durationMs"]);
+    let raw = d.dx as f64 / s.zoom as f64 * 20.;
+    let boundary = if mode == "TRIM_OUT" {
+        original + length
+    } else {
+        original
+    };
+    let (mut at, mark) = snap_time(
+        s,
+        id,
+        boundary + raw,
+        if mode == "move" { length } else { 0. },
+    );
+    if mode != "move" {
+        let asset = arr(&s.timeline()["assets"])
+            .into_iter()
+            .find(|a| a["id"] == c["assetId"])
+            .unwrap_or_default();
+        let min = if mode == "TRIM_IN" {
+            original - num(&c["sourceInMs"]) / speed
+        } else {
+            original + 1.
+        };
+        let max = if mode == "TRIM_IN" {
+            original + length - 1.
+        } else {
+            original + (num(&asset["durationMs"]) - num(&c["sourceInMs"])) / speed
+        };
+        at = at.clamp(min.max(0.), max.max(min.max(0.)));
+        for other in arr(&s.timeline()["clips"]) {
+            if other["id"] != id && other["trackId"] == c["trackId"] {
+                let start = num(&other["timelineStartMs"]);
+                let end = start + num(&other["durationMs"]);
+                if mode == "TRIM_IN" && end <= original {
+                    at = at.max(end);
+                } else if mode == "TRIM_OUT" && start >= original + length {
+                    at = at.min(start);
                 }
             }
-            s.drag = None;
-            s.ghost = 0.;
+        }
+    } else {
+        if c["trackId"] == "V1" || c["trackId"] == "V2" {
+            let index = if c["trackId"] == "V2" { 0. } else { 1. };
+            s.drag_track = if (index + d.dy / 56.).round().clamp(0., 1.) == 0. {
+                "V2"
+            } else {
+                "V1"
+            }
+            .into();
+        }
+        let mut others = arr(&s.timeline()["clips"])
+            .into_iter()
+            .filter(|o| o["id"] != id && o["trackId"] == s.drag_track)
+            .collect::<Vec<_>>();
+        others.sort_by(|a, b| num(&a["timelineStartMs"]).total_cmp(&num(&b["timelineStartMs"])));
+        for o in others {
+            let start = num(&o["timelineStartMs"]);
+            let end = start + num(&o["durationMs"]);
+            if at < end && at + length > start {
+                at = end;
+            }
         }
     }
+    s.ghost = at - boundary;
+    s.snap_at = mark.filter(|_| (at - boundary - raw).abs() <= 8. * 20. / s.zoom as f64);
+    if d.phase == Phase::Up {
+        if !d.cancelled() && (d.dx.abs() > 3. || d.dy.abs() > 20.) {
+            if mode == "move" {
+                s.edit(json!({"type":"MOVE_CLIP","clipId":id,"timeMs":at,"trackId":s.drag_track,"snapMs":0}));
+            } else {
+                s.edit(json!({"type":mode,"clipId":id,"sourceMs":(source+s.ghost*speed).max(0.).round()}));
+            }
+        }
+        s.drag = None;
+        s.ghost = 0.;
+        s.snap_at = None;
+    }
+}
+fn scrub(s: &mut State, d: &mut Drag) {
+    if d.cancelled() {
+        return;
+    }
+    s.send(json!({"action":"seek","timeMs":(d.x as f64*20./s.zoom as f64).max(0.).round()}));
 }
 fn timeline(s: &State) -> El {
     let t = s.timeline();
@@ -653,8 +1045,20 @@ fn timeline(s: &State) -> El {
     let span = (num(&t["durationMs"]) + 4000.).max(16000.);
     let width = (span as f32 * scale).max(900.);
     let mut lanes = col().w(width).gap(2.);
-    let mut ruler=el().key("ruler").w(width).h(28.).on_drag(|s:&mut State,d:&mut Drag,_|{if d.phase!=Phase::Up{s.send(json!({"action":"seek","timeMs":((d.x as f64*20./s.zoom as f64).max(0.)).round()}));}});
-    let tick = if s.zoom < 0.6 { 5000 } else { 2000 };
+    let mut ruler = el()
+        .key("ruler")
+        .w(width)
+        .h(28.)
+        .on_drag(|s: &mut State, d: &mut Drag, _| {
+            scrub(s, d);
+        });
+    let tick = if s.zoom < 0.6 {
+        5000
+    } else if s.zoom > 2. {
+        500
+    } else {
+        2000
+    };
     for ms in (0..span as usize).step_by(tick) {
         ruler = ruler.child(muted(clock(ms as f64)).absolute(ms as f32 * scale, 4.));
     }
@@ -664,8 +1068,9 @@ fn timeline(s: &State) -> El {
         let mut lane = el()
             .key(format!("lane-{tid}"))
             .w(width)
-            .h(42.)
-            .fill(color(if index % 2 == 0 { "#1a1b25" } else { "#20212c" }));
+            .h(54.)
+            .on_drag(|s: &mut State, d: &mut Drag, _| scrub(s, d))
+            .fill(color(if index % 2 == 0 { "#151515" } else { "#1b1b1b" }));
         for c in arr(&t["clips"]).iter().filter(|c| c["trackId"] == tid) {
             let id = string(&c["id"]);
             let start = num(&c["timelineStartMs"]);
@@ -674,8 +1079,20 @@ fn timeline(s: &State) -> El {
             let source_out = num(&c["sourceOutMs"]);
             let speed = num(&c["speed"]);
             let dragging = s.drag.as_ref().map(|d| *d == id).unwrap_or(false);
-            let x = ((start + if dragging { s.ghost } else { 0. }).max(0.) as f32 * scale).max(0.);
-            let w = (duration as f32 * scale).max(18.);
+            let shift = if dragging && s.drag_mode != "TRIM_OUT" {
+                s.ghost
+            } else {
+                0.
+            };
+            let delta = if !dragging || s.drag_mode == "move" {
+                0.
+            } else if s.drag_mode == "TRIM_IN" {
+                -s.ghost
+            } else {
+                s.ghost
+            };
+            let x = ((start + shift).max(0.) as f32 * scale).max(0.);
+            let w = ((duration + delta) as f32 * scale).max(18.);
             let selected = t["selectedClipId"] == id;
             let ai = arr(&t["lastAgentBatch"]).contains(&json!(id));
             let asset = arr(&t["assets"])
@@ -695,27 +1112,28 @@ fn timeline(s: &State) -> El {
                 .label(format!("Clip {title}"))
                 .focusable(true)
                 .absolute(x, 4.)
-                .size(w, 34.)
-                .radius(5.)
-                .clip_rounded(5.)
+                .size(w, 46.)
+                .radius(2.)
+                .clip_rounded(2.)
                 .fill(color(if tid == "A1" {
-                    "#235f55"
+                    "#292929"
                 } else if tid == "V2" {
-                    "#675033"
+                    "#353535"
                 } else {
-                    "#514080"
+                    "#303030"
                 }))
                 .border(
                     if selected { 2. } else { 1. },
                     color(if ai {
-                        "#e6bd69"
+                        "#ffffff"
                     } else if selected {
-                        "#c5aeff"
+                        "#eeeeee"
                     } else {
-                        "#766695"
+                        "#575757"
                     }),
                 )
-                .cursor(Cursor::Pointer)
+                .cursor(if dragging{Cursor::Grabbing}else{Cursor::Grab})
+                .help("Drag to move. Drag the bright edges to trim. Pull up/down to change video track.")
                 .on_press(move |s: &mut State, _: &mut Tx| {
                     s.send(json!({"action":"select","clipId":press}))
                 })
@@ -723,27 +1141,46 @@ fn timeline(s: &State) -> El {
                     drag_clip(s, d, &body, "move", start, 0., speed)
                 })
                 .child(
-                    label(format!("{}{}", if ai { "[AI] " } else { "" }, title)).absolute(10., 8.),
+                    label(format!("{}{}", if ai { "[AI] " } else { "" }, title)).absolute(12., 3.),
                 )
                 .child(
                     el().key(format!("trim-left-{id}"))
                         .absolute(0., 0.)
-                        .size(7., 34.)
-                        .fill(color("#c6b5ee").alpha(0.5))
+                        .size(10., 46.).cursor(Cursor::ResizeEw)
+                        .fill(color("#eeeeee").alpha(0.5))
                         .on_drag(move |s: &mut State, d: &mut Drag, _| {
                             drag_clip(s, d, &left, "TRIM_IN", start, source_in, speed)
                         }),
                 )
                 .child(
                     el().key(format!("trim-right-{id}"))
-                        .absolute((w - 7.).max(7.), 0.)
-                        .size(7., 34.)
-                        .fill(color("#c6b5ee").alpha(0.5))
+                        .absolute((w - 10.).max(10.), 0.)
+                        .size(10., 46.).cursor(Cursor::ResizeEw)
+                        .fill(color("#eeeeee").alpha(0.5))
                         .on_drag(move |s: &mut State, d: &mut Drag, _| {
                             drag_clip(s, d, &right, "TRIM_OUT", start, source_out, speed)
                         }),
                 );
             if let Some(asset) = asset {
+                if tid != "A1" {
+                    let count = ((w - 20.) / 58.).floor().clamp(0., 30.) as usize;
+                    for i in 0..count {
+                        let source =
+                            source_in + (source_out - source_in) * (i as f64 + 0.5) / count as f64;
+                        let sample = ((source / num(&asset["durationMs"]).max(1.) * 3.).floor()
+                            as usize)
+                            .min(2);
+                        if let Some(pixels) =
+                            s.thumb.get(&format!("{}-{sample}", string(&asset["id"])))
+                        {
+                            clip = clip.child(
+                                el().absolute(10. + i as f32 * 58., 22.)
+                                    .size(56., 22.)
+                                    .pixels(pixels),
+                            );
+                        }
+                    }
+                }
                 let peaks = arr(&asset["peaks"]);
                 let count = ((w / 4.).floor() as usize).clamp(1, 300);
                 if !peaks.is_empty() {
@@ -756,13 +1193,18 @@ fn timeline(s: &State) -> El {
                         clip = clip.child(
                             el().absolute(
                                 9. + i as f32 * (w - 18.).max(1.) / count as f32,
-                                27. - peak * 9.,
+                                43. - peak * 13.,
                             )
-                            .size(2., (peak * 9.).max(1.))
-                            .fill(color("#c3c0e7").alpha(0.6)),
+                            .size(2., (peak * 13.).max(1.))
+                            .fill(color("#bfbfbf").alpha(0.6)),
                         );
                     }
                 }
+            }
+            if dragging && s.drag_mode == "move" && s.drag_track != tid {
+                clip = clip
+                    .border(2., color("#ffffff"))
+                    .child(label(format!("-> {}", s.drag_track)).absolute(10., 22.));
             }
             lane = lane.child(clip);
         }
@@ -779,9 +1221,9 @@ fn timeline(s: &State) -> El {
                     .absolute(num(&c["startMs"]) as f32 * scale, 4.)
                     .size(
                         ((num(&c["endMs"]) - num(&c["startMs"])) as f32 * scale).max(24.),
-                        34.,
+                        46.,
                     )
-                    .fill(color("#635730")),
+                    .fill(color("#393939")),
                 );
             }
         }
@@ -789,9 +1231,17 @@ fn timeline(s: &State) -> El {
     }
     lanes = lanes.child(
         el().absolute(num(&t["playheadMs"]) as f32 * scale, 0.)
-            .size(2., 204.)
-            .fill(color("#d0b7ff")),
+            .size(1., 252.)
+            .fill(color("#ffffff")),
     );
+    if let Some(at) = s.snap_at {
+        lanes = lanes.child(
+            el().key("snap-guide")
+                .absolute(at as f32 * scale, 0.)
+                .size(1., 252.)
+                .fill(color("#aaaaaa")),
+        );
+    }
     let mut heads = col().w(100.).gap(2.).child(muted("TRACKS").h(28.));
     for track in arr(&t["tracks"]) {
         let id = string(&track["id"]);
@@ -801,7 +1251,7 @@ fn timeline(s: &State) -> El {
         let l = track["locked"] == true;
         heads = heads.child(
             row()
-                .h(42.)
+                .h(54.)
                 .gap(3.)
                 .center_y()
                 .child(label(id))
@@ -849,17 +1299,17 @@ fn timeline(s: &State) -> El {
             }));
     }
     col()
-        .h(270.)
+        .h(318.)
         .padding(14.)
         .gap(10.)
-        .fill(color("#15161e"))
+        .fill(color("#101010"))
         .child(tools)
         .child(
             row()
                 .grow(1.)
                 .min_h(0.)
                 .child(heads)
-                .child(el().grow(1.).min_w(0.).h(206.).scroll_x().child(lanes)),
+                .child(el().grow(1.).min_w(0.).h(254.).scroll_x().child(lanes)),
         )
 }
 fn field(key: &str, title: &str, value: &TextEdit, edit: fn(&mut State) -> &mut TextEdit) -> El {
@@ -867,10 +1317,10 @@ fn field(key: &str, title: &str, value: &TextEdit, edit: fn(&mut State) -> &mut 
         text_input(value, type_::BODY)
             .key(key)
             .label(title)
-            .color(color("#f0edf8"))
+            .color(color("#eeeeee"))
             .h(38.)
             .px(10.)
-            .fill(color("#111219"))
+            .fill(color("#111111"))
             .radius(5.)
             .on_edit(edit),
     )
@@ -882,8 +1332,8 @@ fn overlay(s: &State) -> Option<El> {
         .padding(24.)
         .gap(16.)
         .radius(12.)
-        .fill(color("#22232f"))
-        .border(1., color("#484257"));
+        .fill(color("#1c1c1c"))
+        .border(1., color("#444444"));
     if !approval.is_null() {
         let id = approval["id"].clone();
         let no = id.clone();
@@ -891,7 +1341,7 @@ fn overlay(s: &State) -> Option<El> {
             .child(
                 text("Agent requests permission")
                     .font(type_::TITLE)
-                    .color(color("#eddefe")),
+                    .color(color("#eeeeee")),
             )
             .child(label(string(&approval["label"])))
             .child(
@@ -915,10 +1365,18 @@ fn overlay(s: &State) -> Option<El> {
                     .child(
                         row()
                             .gap(12.)
-                            .child(field("caption-start", "Start (ms)", &s.start, |s| {
-                                &mut s.start
-                            }))
-                            .child(field("caption-end", "End (ms)", &s.end, |s| &mut s.end)),
+                            .child(field(
+                                "caption-start",
+                                "Start (seconds or mm:ss)",
+                                &s.start,
+                                |s| &mut s.start,
+                            ))
+                            .child(field(
+                                "caption-end",
+                                "End (seconds or mm:ss)",
+                                &s.end,
+                                |s| &mut s.end,
+                            )),
                     )
                     .child(
                         row().gap(5.).children(
@@ -968,14 +1426,14 @@ fn overlay(s: &State) -> Option<El> {
                 }
             }
             "export" => {
-                panel = panel
-                    .child(label("EXPORT VIDEO"))
+                panel=panel.child(label("EXPORT / MP4"))
                     .child(muted(s.pending_path.clone().unwrap_or_default()))
-                    .child(muted("Choose framing. Existing output will be replaced."));
-                for aspect in ["16:9", "9:16"] {
-                    panel=panel.child(primary(if aspect=="16:9"{"export-wide"}else{"export-tall"},&format!("Export {aspect}"),move|s,_|{if let Some(p)=s.pending_path.take(){s.send(json!({"action":"export","path":p,"overwrite":true,"args":{"aspect":aspect,"preset":"auto"}}));}s.modal.clear();}));
-                }
-                panel = panel.child(button("cancel", "Cancel", |s, _| s.modal.clear()));
+                    .child(muted("Framing"))
+                    .child(row().gap(8.).children([("16:9","Landscape"),("9:16","Vertical")].into_iter().map(|(aspect,title)|button(format!("export-{aspect}"),format!("{} {title}",if s.export_aspect==aspect{"[x]"}else{"[ ]"}),move|s,_|s.export_aspect=aspect.into()))))
+                    .child(muted("Encoder"))
+                    .child(row().gap(8.).children([("auto","Fast / GPU"),("software","Compatible / CPU")].into_iter().map(|(preset,title)|button(format!("preset-{preset}"),format!("{} {title}",if s.export_preset==preset{"[x]"}else{"[ ]"}),move|s,_|s.export_preset=preset.into()))))
+                    .child(muted("Uses project resolution and frame rate. The chosen file may be replaced."))
+                    .child(row().gap(8.).child(button("cancel","Cancel",|s,_|s.modal.clear())).child(primary("export-confirm","Render video",|s,_|{if let Some(p)=s.pending_path.take(){s.send(json!({"action":"export","path":p,"overwrite":true,"args":{"aspect":s.export_aspect,"preset":s.export_preset}}));}s.modal.clear();})));
             }
             "open" => {
                 panel = panel
@@ -1001,7 +1459,8 @@ fn overlay(s: &State) -> Option<El> {
                         row()
                             .gap(8.)
                             .child(button("cancel", "Keep editing", |s, _| s.modal.clear()))
-                            .child(button("discard", "Discard & close", |_, tx| {
+                            .child(button("discard", "Discard & close", |s, tx| {
+                                s.send(json!({"action":"close","discard":true}));
                                 tx.close_window()
                             }))
                             .child(primary("save-close", "Save & close", |s, tx| {
@@ -1016,8 +1475,8 @@ fn overlay(s: &State) -> Option<El> {
     if !s.error.is_empty() {
         panel = panel.child(
             text(s.error.clone())
-                .font(type_::LABEL)
-                .color(color("#ffb5b5")),
+                .font(type_::LABEL.mono())
+                .color(color("#dddddd")),
         );
     }
     Some(
@@ -1041,8 +1500,9 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
         .key("studio")
         .w_full()
         .h_full()
-        .fill(color("#101118"))
+        .fill(color("#0b0b0b"))
         .child(header(s))
+        .child(notices(s))
         .child(
             row()
                 .grow(1.)
@@ -1073,7 +1533,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
 }
 fn demo(s: &mut State) {
     s.demo = true;
-    s.data = json!({"canUndo":true,"timeline":{"name":"A new perspective","settings":{"width":1920,"height":1080,"fps":30,"aspect":"16:9"},"playheadMs":2400,"durationMs":12000,"selectedClipId":"clip_1","selectedTrackId":"V1","status":"Ready","tracks":[{"id":"V2"},{"id":"V1"},{"id":"A1"},{"id":"T1"}],"assets":[{"id":"a","path":"morning-walk.mp4","kind":"video"},{"id":"b","path":"city-details.mp4","kind":"video"},{"id":"c","path":"ambient.wav","kind":"audio"}],"clips":[{"id":"clip_1","assetId":"a","trackId":"V1","timelineStartMs":0,"durationMs":7000,"sourceInMs":0,"sourceOutMs":7000,"speed":1,"volume":1,"zoom":{"scale":1}},{"id":"clip_2","assetId":"b","trackId":"V2","timelineStartMs":4000,"durationMs":3000,"sourceInMs":0,"sourceOutMs":3000,"speed":1},{"id":"clip_3","assetId":"c","trackId":"A1","timelineStartMs":0,"durationMs":12000,"sourceInMs":0,"sourceOutMs":12000,"speed":1}],"captions":[{"id":"cap_1","startMs":1000,"endMs":4500,"text":"A new perspective.","style":"bold-box","position":"bottom"}],"lastAgentBatch":["clip_2"]}});
+    s.data = json!({"canUndo":true,"timeline":{"name":"A new perspective","settings":{"width":1920,"height":1080,"fps":30,"aspect":"16:9"},"playheadMs":2400,"durationMs":12000,"selectedClipId":"clip_1","selectedTrackId":"V1","status":"Ready","tracks":[{"id":"V2"},{"id":"V1"},{"id":"A1"},{"id":"T1"}],"assets":[{"id":"a","path":"morning-walk.mp4","kind":"video","durationMs":7000,"hasAudio":false},{"id":"b","path":"city-details.mp4","kind":"video","durationMs":3000,"hasAudio":false},{"id":"c","path":"ambient.wav","kind":"audio","durationMs":12000,"hasAudio":true}],"clips":[{"id":"clip_1","assetId":"a","trackId":"V1","timelineStartMs":0,"durationMs":7000,"sourceInMs":0,"sourceOutMs":7000,"speed":1,"volume":1,"zoom":{"scale":1}},{"id":"clip_2","assetId":"b","trackId":"V2","timelineStartMs":4000,"durationMs":3000,"sourceInMs":0,"sourceOutMs":3000,"speed":1},{"id":"clip_3","assetId":"c","trackId":"A1","timelineStartMs":0,"durationMs":12000,"sourceInMs":0,"sourceOutMs":12000,"speed":1}],"captions":[{"id":"cap_1","startMs":1000,"endMs":4500,"text":"A new perspective.","style":"bold-box","position":"bottom"}],"lastAgentBatch":["clip_2"]}});
 }
 fn frame_time(s: &State, delta: f64) -> f64 {
     let fps = num(&s.timeline()["settings"]["fps"]).max(1.);
@@ -1110,6 +1570,9 @@ fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
     match &k.key {
         Key::Text(t) if t == " " => s.send(json!({"action":"play"})),
         Key::Text(t) if t == "s" => s.split(),
+        Key::Text(t) if t == "n" => s.snap = !s.snap,
+        Key::Text(t) if t == "+" || t == "=" => s.zoom = (s.zoom * 1.4).min(10.),
+        Key::Text(t) if t == "-" => s.zoom = (s.zoom / 1.4).max(0.1),
         Key::Text(t) if t == "c" => s.caption_open(None),
         Key::Text(t) if t == "y" => s.edit(json!({"type":"ACCEPT_AGENT_BATCH"})),
         Key::Text(t) if t == "U" => s.edit(json!({"type":"REJECT_AGENT_BATCH"})),
@@ -1130,7 +1593,7 @@ fn main() {
         setup: Some(setup),
         poll: Some(poll),
         scenes: &[("demo", demo)],
-        ..AppSpec::new("SPLICE Studio", (1200., 660.), State::default, view)
+        ..AppSpec::new("Cheese Quesadilla", (1200., 660.), State::default, view)
     };
     App::new(spec)
         .on_key_capture(on_key)
@@ -1198,7 +1661,7 @@ mod tests {
         rt.state.end = TextEdit::new("0");
         click(&mut rt, "caption-save");
         assert!(rt.state.sent.is_empty());
-        rt.state.end = TextEdit::new("4000");
+        rt.state.end = TextEdit::new("4.000");
         click(&mut rt, "caption-save");
         assert_eq!(
             rt.state.sent.last().unwrap()["command"]["type"],
@@ -1277,5 +1740,94 @@ mod tests {
             s.data["timeline"]["playheadMs"] = json!(frame_time(&s, 1.));
         }
         assert_eq!(s.timeline()["playheadMs"], 1000.);
+    }
+    #[test]
+    fn snapping_matches_both_edges_and_can_be_disabled() {
+        let mut s = State::default();
+        demo(&mut s);
+        // clip_2 begins at 4000: a 1000ms clip should snap its trailing edge there.
+        let (at, guide) = snap_time(&s, "clip_1", 3070., 1000.);
+        assert_eq!(at, 3000.);
+        assert_eq!(guide, Some(4000.));
+        s.snap = false;
+        let (at, guide) = snap_time(&s, "clip_1", 3070., 1000.);
+        assert!(at > 3000.);
+        assert!(guide.is_none());
+    }
+    #[test]
+    fn dragging_between_video_tracks_commits_once() {
+        let mut rt = runtime();
+        let (x, y) = rt.find("clip-clip_1").unwrap();
+        rt.pointer_down(x, y);
+        rt.frame(1. / 60.);
+        rt.pointer_move(x + 25., y - 56.);
+        rt.frame(1. / 60.);
+        rt.pointer_up(x + 25., y - 56.);
+        rt.frame(1. / 60.);
+        let commands = rt
+            .state
+            .sent
+            .iter()
+            .filter(|m| m["command"]["type"] == "MOVE_CLIP")
+            .collect::<Vec<_>>();
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0]["command"]["trackId"], "V2");
+    }
+    #[test]
+    fn volume_gesture_creates_one_undoable_edit() {
+        let mut rt = runtime();
+        let (x, y) = rt.find("volume-slider").expect("visible volume slider");
+        rt.pointer_down(x, y);
+        rt.frame(1. / 60.);
+        rt.pointer_move(x + 20., y);
+        rt.frame(1. / 60.);
+        rt.pointer_up(x + 20., y);
+        rt.frame(1. / 60.);
+        let commands = rt
+            .state
+            .sent
+            .iter()
+            .filter(|m| m["command"]["type"] == "UPDATE_CLIP_PROPS")
+            .collect::<Vec<_>>();
+        assert_eq!(commands.len(), 1);
+        let volume = num(&commands[0]["command"]["props"]["volume"]);
+        assert!(volume > 1. && volume <= 2.);
+    }
+    #[test]
+    fn caption_times_accept_seconds_and_timecodes() {
+        assert_eq!(parse_time("1:02.250"), Some(62250));
+        assert_eq!(parse_time("2.5"), Some(2500));
+        assert!(parse_time("NaN").is_none());
+        assert!(parse_time("-1").is_none());
+        assert!(parse_time("1:99").is_none());
+    }
+    #[test]
+    fn export_uses_the_selected_framing_and_encoder() {
+        let mut rt = runtime();
+        rt.state.modal = "export".into();
+        rt.state.pending_path = Some("test.mp4".into());
+        rt.invalidate();
+        rt.frame(0.);
+        click(&mut rt, "export-9:16");
+        click(&mut rt, "preset-software");
+        click(&mut rt, "export-confirm");
+        let command = rt.state.sent.last().unwrap();
+        assert_eq!(command["args"]["aspect"], "9:16");
+        assert_eq!(command["args"]["preset"], "software");
+        assert_eq!(command["action"], "export");
+    }
+    #[test]
+    fn recovery_and_failed_export_have_clickable_actions() {
+        let mut rt = runtime();
+        rt.state.data["recovery"] = json!({"savedAt":"Today"});
+        rt.state.data["jobs"] =
+            json!([{"action":"export_video","status":"failed","result":"Encoder failed"}]);
+        rt.state.data["canRetryExport"] = json!(true);
+        rt.invalidate();
+        rt.frame(0.);
+        click(&mut rt, "recover");
+        assert_eq!(rt.state.sent.last().unwrap()["action"], "recover");
+        click(&mut rt, "retry-export");
+        assert_eq!(rt.state.sent.last().unwrap()["action"], "retry_export");
     }
 }

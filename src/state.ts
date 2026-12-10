@@ -2,6 +2,7 @@ import { createClip, duration, endOf, parseSrt, validateProject } from './schema
 import type { Asset, Caption, Clip, Project, Span } from './schema.ts';
 type BaseCommand =
   | { type: 'IMPORT_ASSET'; asset: Asset }
+  | { type: 'RELINK_ASSET'; asset: Asset }
   | { type: 'ADD_CLIP'; assetId: string; trackId: string; timelineStartMs?: number; sourceInMs?: number; sourceOutMs?: number; id?: string }
   | { type: 'SPLIT_AT_PLAYHEAD'; timeMs: number; clipId?: string; trackId?: string }
   | { type: 'RIPPLE_DELETE'; clipId: string; linkedTracks?: boolean }
@@ -43,7 +44,12 @@ function place(p: Project, c: Clip, wanted: number, snapMs = 0): number {
 }
 export function reduceProject(original: Project, command: Exclude<CoreCommand, { type: 'UNDO' | 'REDO' }>): Project {
   const p = copy(original), cmd = command;
-  if (cmd.type === 'IMPORT_ASSET') {
+  if (cmd.type === 'RELINK_ASSET') {
+    const index = p.assets.findIndex(a => a.id === cmd.asset.id); if (index < 0) throw new Error('Unknown asset');
+    if (p.assets[index].kind !== cmd.asset.kind) throw new Error('Replacement must be the same media type');
+    if (p.clips.some(c => c.assetId === cmd.asset.id && c.sourceOutMs > cmd.asset.durationMs)) throw new Error('Replacement is shorter than an existing edit');
+    p.assets[index] = copy(cmd.asset);
+  } else if (cmd.type === 'IMPORT_ASSET') {
     if (p.assets.some(a => a.id === cmd.asset.id)) throw new Error('Duplicate asset');
     p.assets.push(copy(cmd.asset));
     if (!p.clips.length) { const track = cmd.asset.kind === 'audio' ? 'A1' : 'V1'; if (unlocked(p, track)) p.clips.push(createClip(nextId(p, 'clip'), cmd.asset, track)); }

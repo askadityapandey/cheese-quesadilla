@@ -60,6 +60,11 @@ export class Session {
     const spans = await this.engine.detectSilences(a.path, a.durationMs, noiseDb, minMs);
     this.silences = spans.map(s => ({ startMs: Math.max(c.sourceInMs, s.startMs), endMs: Math.min(c.sourceOutMs, s.endMs) })).filter(s => s.endMs > s.startMs); return this.silences;
   }
+  async relink(assetId: string, path: string): Promise<void> {
+    const original = this.project.assets.find(a => a.id === assetId); if (!original) throw new Error('Unknown asset');
+    const full = resolve(path), info = await this.engine.probe(full);
+    this.edit({ type: 'RELINK_ASSET', asset: { id: assetId, path: relative(dirname(this.path), full).replace(/\\/g, '/'), kind: info.kind, durationMs: info.durationMs, width: info.width, height: info.height, fps: info.fps, hasAudio: info.hasAudio } });
+  }
   snapshot(): object {
     return { version: 1, name: this.project.name, engine: this.engine.name || 'custom', settings: this.project.settings, playheadMs: this.playheadMs, selectedClipId: this.selectedClipId, selectedTrackId: this.selectedTrackId, durationMs: projectDuration(this.project), assets: this.project.assets, tracks: this.project.tracks, clips: this.project.clips.map(c => ({ ...c, durationMs: duration(c) })), captions: this.project.captions, lastAgentBatch: this.history.lastAgentBatch, silences: this.silences, status: this.status, warnings: this.project.assets.filter(a => !existsSync(resolve(dirname(this.path), a.path))).map(a => `Missing asset: ${a.path}`) };
   }

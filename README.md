@@ -1,21 +1,45 @@
-# SPLICE
+# Cheese Quesadilla
 
 A local-first, four-track video editor with a native Rune desktop frontend,
 undoable edits, Kino GPU rendering, headless commands, and live MCP access for
 coding agents. The original terminal frontend remains available. The only npm
 dependency is `tui@0.4.1`; the desktop frontend uses Rust and Rune.
 
+The desktop has a monochrome interface with original grid-drawn icons. Drag clips
+to move them, drag their bright edges to trim, and pull between V1/V2 for overlays.
+Snapping aligns either edge to the playhead, cuts and captions; toggle it with
+**N**. Click or drag the ruler/empty lanes to scrub. **+ / -** zoom the timeline;
+**Fit** shows the whole edit. Media cards and clip strips show thumbnails, with
+waveforms under the clip name. Captions accept seconds or `mm:ss.sss`, and volume
+can be dragged from 0–200%. Hover controls for help.
+
+Large videos prepare all-intra preview proxies in the OS-temp project cache.
+Kino composes these for interactive playback; export always reads original
+media. Preview frames are cached with edit-aware invalidation and rapid seeks
+coalesce to the latest requested position. Preparing a long proxy takes time;
+the status line reports progress and subsequent sessions reuse the cache.
+
+Unsaved desktop edits are checkpointed after 250 ms and on normal close. Reopen
+the same project to **Restore draft** after a crash; restoring keeps undo and
+agent review history and does not overwrite the saved file. Explicit **Discard
+& close** removes the draft. Missing files show **Locate file** on their library
+card; relinking preserves edits and can be undone. Export offers landscape /
+vertical framing and GPU / CPU encoding, reports progress and completion, and
+offers **Retry export** after a failure.
+
 ## Native desktop studio (Windows)
 
-Run `dist/splice-desktop.exe` by double-clicking it, or in PowerShell:
+Run `dist/cheese-quesadilla.exe` by double-clicking it, or in PowerShell:
 
 ```powershell
-.\dist\splice-desktop.exe --project .\project.splice.json
+.\dist\cheese-quesadilla.exe --project .\project.splice.json
 ```
 
-Keep `splice-engine.exe` and `kino.exe` beside `splice-desktop.exe`. FFmpeg/ffprobe must be on
+Keep `splice-engine.exe` and `kino.exe` beside `cheese-quesadilla.exe`. FFmpeg/ffprobe must be on
 `PATH`; ffplay provides preview audio. Node and Rust are not needed to run the
 packaged application. Projects use the same JSON format as the CLI and terminal app.
+`splice-desktop.exe` remains a compatible launch alias. Internal SPLICE CLI names
+and `.splice.json` project files are unchanged.
 
 Click **Import** or drop files into the window. Click media-library entries to
 place another instance at the playhead. Click the timeline ruler to seek, drag

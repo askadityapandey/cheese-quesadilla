@@ -4,13 +4,13 @@ import type { ChildProcess } from 'node:child_process';
 import type { Session } from '../session.ts';
 import { endOf, projectDuration } from '../schema.ts';
 export class Playback {
-  session: Session; playing = false; anchor = 0; startMs = 0; timer: ReturnType<typeof setInterval> | null = null; audio: ChildProcess[] = []; audioKey = ''; generation = 0; busy = false;
+  session: Session; playing = false; anchor = 0; startMs = 0; timer: ReturnType<typeof setInterval> | null = null; audio: ChildProcess[] = []; audioKey = ''; generation = 0; busy = false; disposed = false; error = '';
   onFrame: (pixels: Uint8Array, width: number, height: number) => void; onChange: () => void;
   streams = new Map<string, { pixels: Uint8Array | null; stop: () => void }>();
   previewScale: number;
   constructor(session: Session, onFrame: (pixels: Uint8Array, width: number, height: number) => void, onChange: () => void, previewScale = 1) { this.session = session; this.onFrame = onFrame; this.onChange = onChange; this.previewScale = previewScale; }
   toggle(): void { if (this.playing) this.pause(); else this.play(); }
-  play(): void { if (this.playing) return; if (this.session.playheadMs >= projectDuration(this.session.project)) this.session.seek(0); this.playing = true; this.anchor = performance.now(); this.startMs = this.session.playheadMs; this.timer = setInterval(() => { this.session.seek(this.startMs + performance.now() - this.anchor); this.syncAudio(); this.requestFrame(); this.onChange(); if (this.session.playheadMs >= projectDuration(this.session.project)) this.pause(); }, 50); this.syncAudio(); }
+  play(): void { if (this.playing) return; if (this.session.playheadMs >= projectDuration(this.session.project)) this.session.seek(0); this.playing = true; this.anchor = performance.now(); this.startMs = this.session.playheadMs; this.timer = setInterval(() => { this.session.seek(this.startMs + performance.now() - this.anchor); this.syncAudio(); this.requestFrame(); this.onChange(); if (this.session.playheadMs >= projectDuration(this.session.project)) this.pause(); }, 1000 / Math.min(30, this.session.project.settings.fps)); this.syncAudio(); }
   pause(): void { this.playing = false; if (this.timer) clearInterval(this.timer); this.timer = null; this.stopAudio(); for (const stream of this.streams.values()) stream.stop(); this.streams.clear(); this.onChange(); }
   stopAudio(): void { for (const child of this.audio) child.kill(); this.audio = []; this.audioKey = ''; }
   seek(timeMs: number): void { const wasPlaying = this.playing; this.pause(); this.generation++; this.session.seek(timeMs); this.requestFrame(); if (wasPlaying) this.play(); this.onChange(); }
@@ -25,12 +25,14 @@ export class Playback {
     }
   }
   async requestFrame(): Promise<void> {
-    if (this.busy) return; this.busy = true; const generation = this.generation, time = this.session.playheadMs, s = this.session, project = s.project;
+    if (this.busy || this.disposed) return; this.busy = true; const generation = this.generation, time = this.session.playheadMs, s = this.session, project = s.project;
+    let failed = false;
     try {
+      this.error = '';
       const outputW = (s.project.settings.aspect === '9:16' ? 90 : 160) * this.previewScale, outputH = (s.project.settings.aspect === '9:16' ? 160 : 90) * this.previewScale;
       if (s.engine.renderProjectFrame) {
         const pixels = await s.engine.renderProjectFrame(project, time, outputW, outputH);
-        if (generation === this.generation && project === s.project) this.onFrame(pixels, outputW, outputH);
+        if (!this.disposed && generation === this.generation && project === s.project) this.onFrame(pixels, outputW, outputH);
         return;
       }
       const pixels = new Uint8Array(outputW * outputH * 4); for (let i = 3; i < pixels.length; i += 4) pixels[i] = 255;
@@ -51,7 +53,7 @@ export class Playback {
         }
       }
       if (generation === this.generation) this.onFrame(pixels, outputW, outputH);
-    } catch (error) { s.status = String(error); this.onChange(); } finally { this.busy = false; if (generation !== this.generation || project !== s.project) this.requestFrame(); }
+    } catch (error) { failed = true; this.error = String(error); if (this.playing) this.pause(); s.status = this.error; this.onChange(); } finally { this.busy = false; if (!this.disposed && (generation !== this.generation || project !== s.project || (!failed && this.playing && time !== s.playheadMs))) this.requestFrame(); }
   }
-  dispose(): void { this.generation++; this.pause(); }
+  dispose(): void { this.disposed = true; this.generation++; this.pause(); }
 }

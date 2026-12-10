@@ -39,7 +39,7 @@ export class FfmpegRenderEngine implements RenderEngine {
   mediaPath(path: string): string { return resolve(dirname(this.projectPath), path); }
   materialize(project: Project): Project { return { ...project, assets: project.assets.map(a => ({ ...a, path: this.mediaPath(a.path) })) }; }
   probe(path: string): Promise<MediaInfo> { return probe(this.mediaPath(path)); }
-  buildProxy(path: string, durationMs: number, progress?: (ratio: number) => void): Promise<string> { const full = this.mediaPath(path), stat = statSync(full), hash = createHash('sha256').update(full + ':' + durationMs + ':' + stat.size + ':' + stat.mtimeMs).digest('hex').slice(0, 24); return buildProxy(full, join(this.cacheDir, `${hash}.proxy.mp4`), durationMs, progress); }
+  async buildProxy(path: string, durationMs: number, progress?: (ratio: number) => void): Promise<string> { const full = this.mediaPath(path), stat = statSync(full), hash = createHash('sha256').update('v2:' + full + ':' + durationMs + ':' + stat.size + ':' + stat.mtimeMs).digest('hex').slice(0, 24); const info = await probe(full); return buildProxy(full, join(this.cacheDir, `${hash}.proxy.mp4`), durationMs, progress, Math.min(60, info.fps || 30)); }
   extractFrameRgba(path: string, timeMs: number, width: number, height: number): Promise<Uint8Array> { return this.frames.extract(this.mediaPath(path), timeMs, width, height); }
   streamFrames(path: string, sourceMs: number, sourceEndMs: number, speed: number, width: number, height: number, onFrame: (pixels: Uint8Array) => void): () => void { return streamFrames(this.mediaPath(path), sourceMs, sourceEndMs, speed, width, height, onFrame); }
   extractWaveform(path: string, buckets?: number): Promise<number[]> { return extractWaveform(this.mediaPath(path), buckets); }

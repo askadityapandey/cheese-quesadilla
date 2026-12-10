@@ -13,6 +13,7 @@ pub struct Inbox {
     pub state: Option<Value>,
     pub frame: Option<(u32, u32, Vec<u8>)>,
     pub error: Option<String>,
+    pub thumbnails: std::collections::HashMap<String, (u32, u32, Vec<u8>)>,
 }
 pub struct Bridge {
     child: Child,
@@ -58,7 +59,7 @@ impl Bridge {
                 let mut inbox = feed.lock().unwrap();
                 match v["type"].as_str().unwrap_or("") {
                     "state" => inbox.state = Some(v),
-                    "frame" => {
+                    "frame" | "thumbnail" => {
                         if let (Some(w), Some(h), Some(raw)) = (
                             v["width"].as_u64(),
                             v["height"].as_u64(),
@@ -67,7 +68,15 @@ impl Bridge {
                             if w <= 4096 && h <= 4096 {
                                 if let Ok(data) = STANDARD.decode(raw) {
                                     if data.len() == w as usize * h as usize * 4 {
-                                        inbox.frame = Some((w as u32, h as u32, data));
+                                        if v["type"] == "thumbnail" {
+                                            if let Some(key) = v["key"].as_str() {
+                                                inbox
+                                                    .thumbnails
+                                                    .insert(key.into(), (w as u32, h as u32, data));
+                                            }
+                                        } else {
+                                            inbox.frame = Some((w as u32, h as u32, data));
+                                        }
                                     }
                                 }
                             }

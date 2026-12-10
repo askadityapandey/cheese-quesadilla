@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, renameSync, unlinkSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { execute } from './process.ts';
 import { spawn } from 'node:child_process';
 export function streamFrames(path: string, sourceMs: number, sourceEndMs: number, speed: number, width: number, height: number, onFrame: (pixels: Uint8Array) => void): () => void {
@@ -8,13 +8,13 @@ export function streamFrames(path: string, sourceMs: number, sourceEndMs: number
   child.stdout!.on('data', (data: Buffer) => { if (stopped) return; pending = Buffer.concat([pending, data]); while (pending.length >= size) { onFrame(new Uint8Array(pending.subarray(0, size))); pending = pending.subarray(size); } });
   child.on('error', () => {}); return () => { stopped = true; child.kill(); };
 }
-export async function buildProxy(input: string, output: string, durationMs: number, progress?: (ratio: number) => void): Promise<string> {
+export async function buildProxy(input: string, output: string, durationMs: number, progress?: (ratio: number) => void, fps = 30): Promise<string> {
   if (existsSync(output)) return output;
-  mkdirSync(dirname(output), { recursive: true }); const temp = output + '.partial.mp4';
+  mkdirSync(dirname(output), { recursive: true }); const work = mkdtempSync(join(dirname(output), 'proxy-')), temp = join(work, 'preview.mp4');
   try {
-    await execute('ffmpeg', ['-v', 'error', '-y', '-i', input, '-an', '-vf', 'scale=480:270:force_original_aspect_ratio=decrease:force_divisible_by=2,fps=24', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '28', '-g', '1', '-progress', 'pipe:1', temp], line => { if (line.startsWith('out_time_us=')) progress?.(Math.min(1, +line.slice(12) / (durationMs * 1000))); });
-    renameSync(temp, output); progress?.(1); return output;
-  } catch (error) { if (existsSync(temp)) unlinkSync(temp); throw error; }
+    await execute('ffmpeg', ['-v', 'error', '-y', '-i', input, '-an', '-vf', `scale=640:640:force_original_aspect_ratio=decrease:force_divisible_by=2,fps=${fps}`, '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '28', '-g', '1', '-progress', 'pipe:1', temp], line => { if (line.startsWith('out_time_us=')) progress?.(Math.min(1, +line.slice(12) / (durationMs * 1000))); });
+    if (!existsSync(output)) renameSync(temp, output); progress?.(1); return output;
+  } finally { rmSync(work, { recursive: true, force: true }); }
 }
 export class FrameCache {
   entries = new Map<string, Uint8Array>();

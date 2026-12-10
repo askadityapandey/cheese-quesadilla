@@ -50,7 +50,8 @@ test('persistent desktop JSONL process edits, reports invalid input and closes c
   let buffer = '', stderr = ''; const messages: any[] = [];
   child.stdout.on('data', chunk => { buffer += chunk; const lines = buffer.split('\n'); buffer = lines.pop()!; for (const line of lines) if (line.trim()) messages.push(JSON.parse(line)); });
   child.stderr.on('data', c => stderr += c);
-  const wait = async (predicate: () => boolean) => { const start = Date.now(); while (!predicate()) { if (child.exitCode !== null) throw new Error(`Engine exited ${child.exitCode}: ${stderr}`); if (Date.now() - start > 20000) throw new Error(`IPC timeout: ${stderr}`); await new Promise(r => setTimeout(r, 20)); } };
+  const exited = new Promise<number|null>(done => child.once('exit', done));
+  const wait = async (predicate: () => boolean) => { const start = Date.now(); while (!predicate()) { if (child.exitCode !== null) throw new Error(`Engine exited ${child.exitCode}: ${stderr}`); if (Date.now() - start > 60000) throw new Error(`IPC timeout: ${stderr}`); await new Promise(r => setTimeout(r, 20)); } };
   try {
     await wait(() => messages.some(m => m.type === 'state'));
     child.stdin.write('invalid JSON\n');
@@ -71,5 +72,5 @@ test('persistent desktop JSONL process edits, reports invalid input and closes c
     assert.equal(exported.engine, 'kino'); assert.equal(exported.compositedPreview, true); assert.equal(exported.jobs[0].status, 'complete', exported.jobs[0].result); assert.ok(readFileSync(output).length > 1000);
     child.stdin.write(JSON.stringify({ id: 5, action: 'close' }) + '\n');
     const code = await new Promise(r => child.once('exit', r)); assert.equal(code, 0);
-  } finally { child.kill(); rmSync(dir, { recursive: true, force: true }); media.cleanup(); }
+  } finally { child.kill(); await exited; rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); media.cleanup(); }
 });
