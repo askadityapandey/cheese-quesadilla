@@ -122,7 +122,7 @@ impl Engine {
                 self.codec.clip_scope = l.clip_id.clone();
                 self.codec.target_fps = Some(t.canvas.fps.round() as u32);
                 self.codec.target_exact_fps = Some(t.canvas.fps);
-                self.codec.decode_frame(&path, l.source_time_ms, (w, h))?
+                self.codec.decode_frame(&path, l.source_time_ms.saturating_sub(a.source_offset_ms), (w, h))?
             };
             images.push(img);
         }

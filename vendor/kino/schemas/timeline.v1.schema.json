@@ -91,6 +91,10 @@
           "svgMarkup": {
             "type": "string",
             "minLength": 1
+          },
+          "sourceOffsetMs": {
+            "type": "integer",
+            "minimum": 0
           }
         },
         "allOf": [

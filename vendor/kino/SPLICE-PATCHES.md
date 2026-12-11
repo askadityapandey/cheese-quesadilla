@@ -59,3 +59,11 @@ Additional layer support:
   chroma-distance keying and dominant-channel spill removal. These fields are
   validated in Rust and represented in the timeline JSON schema. Cache version
   includes the compositor effects revision.
+
+- Preview assets may carry `sourceOffsetMs`: the source-clock start of an
+  independently cached proxy segment. The compositor subtracts it only when
+  decoding that asset; clip timing, transforms and captions keep their clocks.
+  SPLICE exports use original assets without offsets.
+- VFR detection samples packet PTS instead of decoded frames. PTS are sorted and
+  deduplicated before comparing intervals, so B-frame decode order is handled
+  without an expensive high-resolution sample decode during preview startup.

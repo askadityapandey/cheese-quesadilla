@@ -52,6 +52,7 @@ export class DesktopSession implements AgentHost {
     this.approvalId++; this.pendingLabel = label; this.pending = action; this.redraw();
   }
   async warm(): Promise<void> {
+    await this.playback.requestFrame();
     for (const asset of [...this.session.project.assets]) {
       if (this.closed||this.preparationStopped) return;
       try {
@@ -72,10 +73,13 @@ export class DesktopSession implements AgentHost {
         }
         let proxyPath = asset.proxyPath, peaks = asset.peaks;
         if (proxyPath && !existsSync(resolve(dirname(this.session.path), proxyPath))) proxyPath = undefined;
-        if (asset.kind === 'video' && !proxyPath && (!this.session.engine.compositedPreview || (asset.width || 0) > 1280 || (asset.height || 0) > 1280)) proxyPath = await this.session.engine.buildProxy(asset.path, asset.durationMs, ratio => { this.session.status = `Preparing preview ${Math.round(ratio * 100)}%`; this.redraw(); });
-        if (asset.hasAudio && !peaks) peaks = await this.session.engine.extractWaveform(asset.path);
+        if (asset.kind === 'video' && !proxyPath && (!this.session.engine.compositedPreview || (asset.width || 0) > 1280 || (asset.height || 0) > 1280)) proxyPath = await this.session.engine.buildProxy(asset.path, asset.durationMs, ratio => { this.session.status = `Background proxy ${Math.round(ratio * 100)}% / preview ready`; this.redraw(); });
+        if(this.closed||this.preparationStopped)return;
+        if(proxyPath&&proxyPath!==asset.proxyPath){this.session.history={...this.session.history,project:{...this.session.project,assets:this.session.project.assets.map(a=>a.id===asset.id&&a.path===asset.path?{...a,proxyPath}:a)}};this.redraw();await this.playback.requestFrame();}
+        if (asset.hasAudio && !peaks){this.session.status='Building waveform in background';this.redraw();peaks = await this.session.engine.extractWaveform(asset.path);}
+        if(this.closed||this.preparationStopped)return;
         this.session.history = { ...this.session.history, project: { ...this.session.project, assets: this.session.project.assets.map(a => a.id === asset.id && a.path === asset.path ? { ...a, proxyPath, peaks } : a) } };
-      } catch (error) { this.session.status = String(error); }
+      } catch (error) { if(this.closed||this.preparationStopped)return;this.session.status = String(error); }
     }
     if (!this.session.status.startsWith('Error:')) this.session.status = this.session.engine.name === 'kino' ? 'Kino GPU ready' : 'Ready'; this.redraw(); await this.playback.requestFrame();
   }

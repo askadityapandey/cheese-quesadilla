@@ -108,14 +108,32 @@
       "scope": "Settings-first export modal, MP4/MOV/MKV/WebM, H.264/HEVC/VP9, FPS, bitrate and audio controls",
       "sources": [],
       "requestedBy": "User"
+    },
+    {
+      "id": "progressive-preview-proxies",
+      "status": "implemented",
+      "priority": 1,
+      "scope": "Foreground preview before full proxy generation, background short proxies, early full-proxy handoff and fast packet timestamp probing",
+      "sources": [],
+      "requestedBy": "User"
     }
   ],
   "validation": {
-    "nodeTests": 100,
+    "nodeTests": 103,
     "nativeUiTests": 34,
-    "kinoTests": 23,
+    "kinoTests": 24,
     "nativeBuild": "scriptc: 100% statically compiled, standalone Windows EXE built",
-    "packageCheck": "System32-only PATH; native CLI/MCP/backend, local captions and effects, MP4/MOV/MKV/WebM delivery, H.264/HEVC/VP9, silent desktop export, packaged Rune UI, install/uninstall preserving projects",
-    "testConcurrency": 2
+    "packageCheck": "System32-only PATH; native CLI/MCP/backend, local captions and effects, MP4/MOV/MKV/WebM delivery, H.264/HEVC/VP9, silent desktop export, packaged Rune UI, install/uninstall preserving projects; native high-resolution frame before background proxy completion",
+    "testConcurrency": 2,
+    "previewSample": {
+      "sourceDimensions": [
+        3840,
+        2160
+      ],
+      "durationMs": 326752,
+      "beforeFirstFrameMs": 11355,
+      "afterFirstFrameMs": 1882,
+      "method": "One read-only source on this Windows host; separate project caches; filesystem cache may be warm; not a guarantee for all media"
+    }
   }
 }

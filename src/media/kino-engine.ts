@@ -13,9 +13,12 @@ import type { ExportOptions } from './renderer.ts';
 import {exportProject, exportCrf} from './renderer.ts';
 import {TaskToken} from './tasks.ts';
 import {deliveryOptions,needsDelivery,deliverVideo} from './delivery.ts';
+import {PreviewProxies} from './preview-proxies.ts';
+import {sourceAt} from '../timing.ts';
 export class KinoRenderEngine extends FfmpegRenderEngine {
   name = 'kino'; compositedPreview = true;
   preview = new KinoRpc(); renderer = new KinoRpc(); software = new KinoRpc('libx264');
+  previewProxies=new PreviewProxies();
   lastExport: KinoResult | null = null; exportToken:TaskToken|null=null; exportStop:Promise<unknown>|null=null; exporting=false;
   async cancelExport():Promise<void>{this.exportToken?.cancel();this.exportStop=Promise.all([this.renderer.cancel(),this.software.cancel()]);await this.exportStop;}
   frameProject: Project | null = null; frameSignature = ''; frameCache = new Map<string, Uint8Array>();
@@ -25,11 +28,19 @@ export class KinoRenderEngine extends FfmpegRenderEngine {
     const at = Math.round(Math.max(0, timeMs)), key = `${at}:${width}:${height}`;
     const cached = this.frameCache.get(key); if (cached) { this.frameCache.delete(key); this.frameCache.set(key, cached); return cached; }
     const previewProject = { ...project, assets: project.assets.map(a => a.proxyPath && existsSync(this.mediaPath(a.proxyPath)) ? { ...a, path: a.proxyPath } : a) };
-    const timeline = kinoTimeline(previewProject, this.projectPath); let scale = width / timeline.canvas.width;
+    const timeline = kinoTimeline(previewProject, this.projectPath);let warmSource='',warmAt=0,warmLength=0,warmFps=30;
+    for(const c of project.clips){const clip=timeline.clips.find(v=>v.id===c.id);if(!clip||timeMs<c.timelineStartMs||timeMs>=c.timelineStartMs+duration(c))continue;const a=project.assets.find(a=>a.id===c.assetId)!;if(a.kind!=='video'||((a.width||0)<=1280&&(a.height||0)<=1280)||a.proxyPath&&existsSync(this.mediaPath(a.proxyPath)))continue;
+      const source=Math.floor(sourceAt(c,at-c.timelineStartMs)),path=this.mediaPath(a.path),fps=a.fps||project.settings.fps,segment=this.previewProxies.cached(path,source,a.durationMs,fps,this.cacheDir);
+      if(segment){const base=timeline.assets.find(a=>a.id===clip.assetId)!;let id=`__preview_${c.id}`;while(timeline.assets.some(a=>a.id===id))id='_'+id;timeline.assets.push({...base,id,path:segment.path,sourceOffsetMs:segment.startMs});clip.assetId=id;}
+      const wanted=segment?source>=segment.endMs-1500&&segment.endMs<a.durationMs?segment.endMs:-1:source;
+      if(wanted>=0&&!warmSource){warmSource=path;warmAt=wanted;warmLength=a.durationMs;warmFps=fps;}
+    }
+    let scale = width / timeline.canvas.width;
     if (scale > 2 || Math.round(timeline.canvas.height * scale) !== height) { timeline.canvas.width = width; timeline.canvas.height = height; scale = 1; }
     const frame = await this.preview.call('frame.render', { timeline, atMs: at, scale, format: 'rgba' });
     if (frame.width !== width || frame.height !== height || !frame.rgbaBase64) throw new Error('Kino returned unexpected preview dimensions');
     const pixels = Buffer.from(frame.rgbaBase64, 'base64'); if (pixels.length !== width * height * 4) throw new Error('Kino returned an incomplete RGBA frame');
+    if(warmSource&&this.previewProxies.pending.size===0)this.previewProxies.get(warmSource,warmAt,warmLength,warmFps,this.cacheDir).then(()=>this.frameCache.clear()).catch(()=>{});
     if (this.frameProject === project && this.frameSignature === signature) { this.frameCache.set(key, pixels); while (this.frameCache.size > 32) this.frameCache.delete(this.frameCache.keys().next().value!); } return pixels;
   }
   async prepareAudio(project: Project,token?:TaskToken): Promise<Map<string, string>> {
@@ -93,5 +104,5 @@ export class KinoRenderEngine extends FfmpegRenderEngine {
     const result = await this.renderer.call('frame.contact_sheet', { timeline, fromMs, toMs, cols, count, scale: Math.min(1, 960 / timeline.canvas.width), outputPath: resolve(output) }); return result.outputPath || resolve(output);
   }
   rebase(projectPath: string): void { super.rebase(projectPath); this.frameProject = null; this.frameCache.clear(); }
-  async dispose(): Promise<void> { this.audioToken.cancel();this.cancelPreparation();this.cancelTranscription();await this.cancelRecording();await this.cancelExport(); await Promise.all([this.preview.close(), this.renderer.close(), this.software.close()]); }
+  async dispose(): Promise<void> { this.audioToken.cancel();this.cancelPreparation();this.cancelTranscription();await this.previewProxies.close();await this.cancelRecording();await this.cancelExport(); await Promise.all([this.preview.close(), this.renderer.close(), this.software.close()]); }
 }

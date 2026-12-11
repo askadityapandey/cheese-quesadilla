@@ -88,7 +88,7 @@ pub fn probe_media(path: &Path) -> Result<Value> {
                 "-read_intervals",
                 "%+8",
                 "-show_entries",
-                "frame=best_effort_timestamp_time",
+                "packet=pts_time",
                 "-of",
                 "json",
             ])
@@ -96,12 +96,16 @@ pub fn probe_media(path: &Path) -> Result<Value> {
             .output()?;
         if o.status.success() {
             let frames: Value = serde_json::from_slice(&o.stdout)?;
-            let times: Vec<f64> = frames["frames"]
+            let mut times: Vec<f64> = frames["packets"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|f| f["best_effort_timestamp_time"].as_str()?.parse().ok())
+                .filter_map(|f| f["pts_time"].as_str()?.parse().ok())
                 .collect();
+            // Packet PTS detects VFR without decoding eight seconds of 4K video.
+            // B-frames arrive in decode order, so compare sorted presentation times.
+            times.sort_by(f64::total_cmp);
+            times.dedup();
             samples = times.len();
             let deltas: Vec<_> = times
                 .windows(2)

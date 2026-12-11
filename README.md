@@ -511,3 +511,20 @@ RenderEngine uses `format` for the container; CLI uses `--format`. All formats
 retain Kino composition, transforms, masks and animated captions. H.264 can be
 remuxed to MOV/MKV; HEVC/VP9 and target video bitrate encode from a high-quality
 8-bit Kino intermediate, so these are SDR delivery choices, not lossless masters.
+
+
+Preview starts from original media while proxy work runs in the background.
+High-resolution footage also gets small, independently cached four-second
+preview segments around the playhead; ready segments are used immediately and
+nearby segments are prefetched. Foreground rendering never waits for a segment
+encode. Once a full proxy is ready, it is attached before waveform analysis.
+Proxy workers use bounded CPU threads; all derived files remain in the OS-temp
+project cache. Source trims, animation clocks, and export media stay unchanged.
+Kino checks VFR using sorted packet presentation timestamps instead of decoding
+an eight-second sample. B-frame reordering is covered by a regression test.
+
+For an update while an EXE is open, build companions into a separate directory:
+In PowerShell, `$env:SPLICE_DIST_DIR='dist/preview-update'` selects the Kino
+output directory. `node tools/build.ts --out dist/preview-update/splice-engine.exe`
+selects the backend output. `tools/package-windows.ts --source-dir dist/preview-update`
+packages that executable set without replacing running binaries.

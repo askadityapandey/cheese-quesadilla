@@ -4,7 +4,7 @@ import type {LayerMask,ChromaKey} from '../schema.ts';
 import { dirname, resolve } from 'node:path';
 import { duration, validateProject, transformAt } from '../schema.ts';
 import type { Project } from '../schema.ts';
-export interface KinoAsset { id: string; path: string; kind: string }
+export interface KinoAsset { id: string; path: string; kind: string;sourceOffsetMs?:number }
 interface Motion { from: number; to: number; easing: string }
 export interface KinoClip {animation?:LayerAnimation;mask?:LayerMask;chromaKey?:ChromaKey;speedCurve?:SpeedPoint[]; id: string; trackId: string; assetId: string; timelineStartMs: number; sourceInMs: number; sourceOutMs: number; durationMs: number; speed: number; volume: number; fadeOutMs: number; viewport?: { width: number; height: number; anchorX: number; anchorY: number; fit?: string; scale?: number; crop?: number[] }; style?:{brightness:number;contrast:number;saturation:number}; keyframes?: {easing?:string;easingRange?:number[];timeMs:number;x:number;y:number;scale:number;rotation:number;opacity:number;crop:number[]}[]; transform?: { x: Motion; y: Motion; scale: Motion; rotationDeg?: Motion; opacity?: Motion }; transitionIn?: { type: string; durationMs: number } }
 export interface KinoTimeline { schemaVersion: number; canvas: { width: number; height: number; fps: number; background: string }; audio: { sampleRate: number; targetLufs: number; cutCrossfadeMs: number; normalizeMix: boolean }; assets: KinoAsset[]; tracks: { id: string; kind: string; zIndex: number; muted: boolean }[]; clips: KinoClip[]; captions: { id: string; startMs: number; endMs: number; text: string; style: string; position: string; accentColor: string; x?:number; y?:number; fontSize?:number; maxWidth?:number;animation?:LayerAnimation }[] }

@@ -44,8 +44,10 @@ export class Playback {
     }
     this.audio=Array.from(this.audioPlayers.values());
   }
-  async requestFrame(): Promise<void> {
-    if (this.busy || this.disposed) return; this.busy = true; const generation = this.generation, time = this.session.playheadMs, s = this.session, project = this.renderProject;
+  frameWork:Promise<void>|null=null;
+  requestFrame():Promise<void>{if(this.disposed)return Promise.resolve();if(this.busy)return this.frameWork||Promise.resolve();this.busy=true;const work=this.drawFrame();this.frameWork=work;work.finally(()=>{if(this.frameWork===work)this.frameWork=null;}).catch(()=>{});return work;}
+  async drawFrame(): Promise<void> {
+    const generation = this.generation, time = this.session.playheadMs, s = this.session, project = this.renderProject;
     let failed = false;
     try {
       this.error = '';
