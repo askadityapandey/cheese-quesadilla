@@ -1,3 +1,6 @@
+import {captionAppearance} from './captions.ts';
+import type {CaptionFormat,CaptionAppearance} from './captions.ts';
+import {captionPresets,saveCaptionPreset} from './presets.ts';
 import { createTestApp } from 'tui';
 import type { Frame } from 'tui';
 import { Session } from './session.ts';
@@ -13,7 +16,7 @@ import type { Project, Clip } from './schema.ts';
 import { createProject, validateProject } from './schema.ts';
 import {captionModelPath} from './media/transcription.ts';
 import { recentProjects, rememberProject, settingsDir } from './projects.ts';
-interface Request { id: number; action: string; path?: string; timeMs?: number; clipId?: string; clipIds?: string[]; trackId?: string; assetId?: string; command?: Command; args?: ActionArgs; overwrite?: boolean; discard?: boolean; name?: string; aspect?: string; fps?: number }
+interface Request { id: number; action: string; path?: string; timeMs?: number; clipId?: string; clipIds?: string[]; trackId?: string; assetId?: string; command?: Command; args?: ActionArgs; overwrite?: boolean; discard?: boolean; name?: string; format?:CaptionFormat; groups?:string[]; captionId?:string; appearance?:CaptionAppearance; aspect?: string; fps?: number }
 export class DesktopSession implements AgentHost {
   session: Session; playback: Playback; controller: AgentController;
   pending: (() => void) | null = null; pendingLabel = ''; approvalId = 0; drawAgent: ((frame: Frame) => void) | null = null;
@@ -24,6 +27,7 @@ export class DesktopSession implements AgentHost {
   captionProgress=0;
   exportProgress = 0; lastExport: Request | null = null;
   selectedClipIds: string[] = []; clipboard: Clip[] = []; clipboardProject: Project | null = null;
+  attributes:Clip|null=null;
   previewCommand: Command | null = null; previewBase: Project | null = null;
   refresh = () => {};
   checkpoint(): void { if (this.discardDraft) return; try { this.recovery.checkpoint(this.session); } catch (error) { this.session.status = `Recovery draft failed: ${error}`; } }
@@ -39,7 +43,7 @@ export class DesktopSession implements AgentHost {
   }
   redraw = (): void => {
     if (this.closed) return; this.refresh();
-    this.output({ type: 'state',captionProgress:this.captionProgress,captionModelReady:captionModelPath().length>0, selectedClipIds: this.selectedClipIds.filter(id=>this.session.project.clips.some(c=>c.id===id)), recentProjects: recentProjects(), preparingPreview:this.preparing, preparationStopped:this.preparationStopped, previewError: this.playback.error, recovery: this.recovery.pending ? { savedAt: this.recovery.pending.savedAt } : null, missingAssets: this.session.project.assets.filter(a => !existsSync(resolve(dirname(this.session.path), a.path))).map(a => ({ id: a.id, path: a.path })), exportProgress: this.exportProgress, canRetryExport: !!this.lastExport, timeline: this.session.snapshot(), engine: this.session.engine.name, compositedPreview: !!this.session.engine.compositedPreview, path: this.session.path, dirty: this.session.dirty, playing: this.playback.playing, canUndo: !!this.session.history.past.length, canRedo: !!this.session.history.future.length, jobs: this.controller.jobs, approval: this.pending ? { id: this.approvalId, label: this.pendingLabel } : null });
+    this.output({ type: 'state',captionPresets:captionPresets(),hasAttributes:!!this.attributes,captionProgress:this.captionProgress,captionModelReady:captionModelPath().length>0, selectedClipIds: this.selectedClipIds.filter(id=>this.session.project.clips.some(c=>c.id===id)), recentProjects: recentProjects(), preparingPreview:this.preparing, preparationStopped:this.preparationStopped, previewError: this.playback.error, recovery: this.recovery.pending ? { savedAt: this.recovery.pending.savedAt } : null, missingAssets: this.session.project.assets.filter(a => !existsSync(resolve(dirname(this.session.path), a.path))).map(a => ({ id: a.id, path: a.path })), exportProgress: this.exportProgress, canRetryExport: !!this.lastExport, timeline: this.session.snapshot(), engine: this.session.engine.name, compositedPreview: !!this.session.engine.compositedPreview, path: this.session.path, dirty: this.session.dirty, playing: this.playback.playing, canUndo: !!this.session.history.past.length, canRedo: !!this.session.history.future.length, jobs: this.controller.jobs, approval: this.pending ? { id: this.approvalId, label: this.pendingLabel } : null });
   };
   requestApproval(label: string, action: () => void): void {
     if (this.pending) throw new Error('Another request awaits approval');
@@ -95,6 +99,21 @@ export class DesktopSession implements AgentHost {
       else if(action==='paste'){
         if(!this.clipboard.length)throw new Error('Copy clips first');if(this.clipboardProject?.assets.some(a=>!s.project.assets.some(b=>a.id===b.id)))throw new Error('Clipboard belongs to another project');
         const ids=new Set(s.project.clips.map(c=>c.id));s.edit({type:'PASTE_CLIPS',clips:this.clipboard,timeMs:s.playheadMs,origin:'human'});this.selectedClipIds=s.project.clips.filter(c=>!ids.has(c.id)).map(c=>c.id);if(this.selectedClipIds.length)s.selectedClipId=this.selectedClipIds[0];this.playback.seek(s.playheadMs);
+      }
+      else if(action==='copy_attributes'){
+        const c=s.project.clips.find(c=>c.id===(request.clipId||s.selectedClipId));if(!c)throw new Error('Select a source clip');this.attributes=JSON.parse(JSON.stringify(c));s.status='Attributes copied';
+      }
+      else if(action==='paste_attributes'){
+        if(!this.attributes)throw new Error('Copy attributes from a clip first');s.edit({type:'PASTE_ATTRIBUTES',source:this.attributes,clipIds:request.clipIds||this.selectedClipIds,groups:request.groups||['transform','animation','colour','audio'],origin:'human'});this.playback.seek(s.playheadMs);
+      }
+      else if(action==='export_captions'){
+        if(!request.path)throw new Error('Choose a caption output file');s.exportCaptions(request.path,request.format||'srt',!!request.overwrite);s.status='Captions exported';
+      }
+      else if(action==='save_caption_preset'){
+        const c=s.project.captions.find(c=>c.id===request.captionId),props=request.appearance||(c?captionAppearance(c):null);if(!props)throw new Error('Select a caption to save its appearance');saveCaptionPreset(request.name||'My captions',props);s.status='Caption preset saved';
+      }
+      else if(action==='apply_caption_preset'){
+        const p=captionPresets().find(p=>p.name===request.name);if(!p)throw new Error('Caption preset not found');s.edit({type:'STYLE_CAPTIONS',props:p.props,origin:'human'});this.playback.seek(s.playheadMs);
       }
       else if(action==='new_project') {
         if(!request.path)throw new Error('Choose a project save location');

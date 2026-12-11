@@ -41,3 +41,8 @@ Additional layer support:
 - Render RPC accepts validated CRF quality; the value is part of chunk keys.
   GPU geometry/caption extensions are represented in the JSON schema and caches
   use the updated compositor version. Source defaults remain compatible.
+
+- Layer keyframes also carry optional easing and normalized easing intervals.
+  The evaluator remaps the curve interval so SPLICE trims/splits retain the same
+  motion instead of restarting ease-in/out on each fragment. Invalid intervals
+  are rejected. Clip colour controls map to the existing Kino Style pipeline.

@@ -1,3 +1,6 @@
+import type {CaptionFormat} from './captions.ts';
+import {captionAppearance} from './captions.ts';
+import {saveCaptionPreset,captionPresets} from './presets.ts';
 import { writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import type { Command } from './state.ts';
@@ -9,18 +12,28 @@ import { runStudio } from './ui/app.ts';
 import { AgentController } from './agent.ts';
 import { spliceAgentServer } from './agent-transport.ts';
 import { runDesktopBackend } from './desktop.ts';
-const help = `SPLICE — local-first terminal video editor
+const help = `SPLICE / Cheese Quesadilla — local-first video editor
 Usage: splice <command> <project.splice.json> [options]
-  inspect, import <media|srt> [--track V1|V2|A1|T1], split --at <ms>,
-  add-clip --asset <id> --track <id> [--at <ms>],
-  ripple-delete --clip <id>, delete --clip <id>, move --clip <id> --at <ms>,
-  trim --clip <id> [--in <source-ms>] [--out <source-ms>],
-  effects --clip <id> --props '<JSON>', jumpcut [--dry-run] [--noise-db -32] [--min-ms 350],
-  caption add|update|delete <project> --start <ms> --end <ms> --text <text> [--id <id>],
-  undo, redo, export -o <out.mp4> [--aspect 16:9|9:16] [--overwrite],
+  new <project> --name <name> [--aspect auto|16:9|9:16] [--fps 30]
+  inspect, import <media|srt> [--track V1|V2|A1|T1], split --at <ms>
+  add-clip --asset <id> --track <id> [--at <ms>]
+  delete|ripple-delete --clip <id>, move --clip <id> --at <ms>
+  duplicate --clips <ids>, detach-audio --clip <id> [--track A1]
+  trim --clip <id> [--in <source-ms>] [--out <source-ms>]
+  effects --clip <id> --props '<JSON>', edit --command '<core-command-JSON>'
+  paste-attributes --from <clip> --clips <ids> [--groups transform,animation,colour,audio]
+  marker add|delete|list <project> [--at <ms>] [--label <name>] [--id <id>]
+  caption add|update|delete <project> --start <ms> --end <ms> --text <text> [--id <id>]
+  caption auto <project> --clip <id> [--language en|auto]
+  caption find <project> [--query <words>]
+  caption export <project> -o <file> [--format srt|vtt|txt] [--overwrite]
+  caption style <project> --props '<appearance-JSON>' [--ids <caption-ids>]
+  caption preset-save <project> --id <caption> --name <name>; caption presets <project>
+  jumpcut [--dry-run] [--noise-db -32] [--min-ms 350], undo, redo
+  export -o <out.mp4> [--aspect 16:9|9:16] [--resolution 720|1080|2160]
+    [--fps 30] [--quality small|standard|high] [--encoder auto|software] [--overwrite]
   frame --at <ms> -o <out.png>, contact-sheet --from <ms> --to <ms> --cols 4 -o <sheet.png>
 Options: --json, --origin agent|human (CLI edits default to agent), --cache-dir <path>.
---new <path> creates a project; --check <path> validates.
 Studio: splice <project|media> [--agent]. MCP bridge: splice mcp`;
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
@@ -36,17 +49,21 @@ async function main(): Promise<void> {
   }
   if (args[0] === '--new') { if (!args[1]) throw new Error('Missing path'); writeFileSync(args[1], JSON.stringify(createProject(), null, 2) + '\n', { flag: 'wx' }); return; }
   if (args.includes('--export')) { const path = args[0], s = new Session(path, createRenderEngine(path, option('--cache-dir') || undefined)); if (!existsSync(path)) throw new Error('Project does not exist'); const outputPath = await s.engine.exportTimeline(s.project, resolve(required('--export')), { overwrite: args.includes('--overwrite') }); console.log(JSON.stringify({ ok: true, outputPath })); return; }
-  if (!['edit', 'duplicate', 'detach-audio', 'inspect', '--check', 'import', 'split', 'add-clip', 'ripple-delete', 'delete', 'move', 'trim', 'effects', 'jumpcut', 'caption', 'undo', 'redo', 'export', 'frame', 'contact-sheet'].includes(args[0])) {
+  if (!['marker','paste-attributes','edit', 'duplicate', 'detach-audio', 'inspect', '--check', 'import', 'split', 'add-clip', 'ripple-delete', 'delete', 'move', 'trim', 'effects', 'jumpcut', 'caption', 'undo', 'redo', 'export', 'frame', 'contact-sheet'].includes(args[0])) {
     const path = args[0].endsWith('.json') ? args[0] : resolve('project.splice.json'); const studioSession = new Session(path, createRenderEngine(path, option('--cache-dir') || undefined)); if (!args[0].endsWith('.json')) await studioSession.import(args[0]); await runStudio(studioSession, args.includes('--agent') ? studio => new AgentController(studio).server() : undefined); process.exit(process.exitCode || 0);
   }
-  let command = args[0], projectPath = command === 'caption' ? args[2] : args[1];
+  let command = args[0], projectPath = ['caption','marker'].includes(command) ? args[2] : args[1];
   if (command === '--check') command = 'inspect';
   if (!projectPath) throw new Error('Missing project path');
   if (command !== 'import' && !existsSync(projectPath)) throw new Error('Project does not exist');
   const session = new Session(projectPath, createRenderEngine(projectPath, option('--cache-dir') || undefined));
   const origin = option('--origin', 'agent'); if (origin !== 'agent' && origin !== 'human') throw new Error('Invalid origin'); session.defaultOrigin = origin;
   let mutate = false, result: object = {};
-  if(command==='edit'){session.edit({...JSON.parse(required('--command')) as Command,origin});mutate=true;}
+  if(command==='marker'){
+    const action=args[1];if(action==='list')result={markers:session.project.markers||[]};else if(action==='delete'){session.edit({type:'DELETE_MARKER',id:required('--id')});mutate=true;}else if(action==='add'){let next=1;while((session.project.markers||[]).some(m=>m.id===`marker_${next}`))next++;session.edit({type:'UPSERT_MARKER',marker:{id:option('--id',`marker_${next}`),timeMs:number('--at'),label:option('--label','Marker')}});mutate=true;}else throw new Error('Unknown marker action');
+  }
+  else if(command==='paste-attributes'){const source=session.project.clips.find(c=>c.id===required('--from'));if(!source)throw new Error('Unknown attribute source');session.edit({type:'PASTE_ATTRIBUTES',source,clipIds:required('--clips').split(','),groups:option('--groups','transform,animation,colour,audio').split(',')});mutate=true;}
+  else if(command==='edit'){session.edit({...JSON.parse(required('--command')) as Command,origin});mutate=true;}
   else if(command==='duplicate'){session.edit({type:'DUPLICATE_CLIPS',clipIds:required('--clips').split(','),timeMs:args.includes('--at')?number('--at'):undefined});mutate=true;}
   else if(command==='detach-audio'){session.edit({type:'DETACH_AUDIO',clipId:required('--clip'),trackId:option('--track','A1')});mutate=true;}
   else if (command === 'inspect') result = session.snapshot();
@@ -60,9 +77,14 @@ async function main(): Promise<void> {
   else if (command === 'jumpcut') { const clipId = option('--clip', session.selectedClipId), spans = await session.detect(clipId, number('--noise-db', -32), number('--min-ms', 350)); result = { spans }; if (!args.includes('--dry-run')) { session.edit({ type: 'APPLY_SILENCE_CUTS', clipId, spans }); mutate = true; } }
   else if (command === 'caption') {
     const action = args[1], id = option('--id', `cap_${session.project.captions.length + 1}`);
-    if(action==='auto'){result={captionsAdded:await session.autoCaption(option('--clip',session.selectedClipId),option('--language','auto'))};}
+    if(action==='find'){result={captions:session.searchCaptions(option('--query'))};}
+    else if(action==='export'){result={outputPath:session.exportCaptions(required('-o'),option('--format','srt') as CaptionFormat,args.includes('--overwrite'))};}
+    else if(action==='presets'){result={presets:captionPresets()};}
+    else if(action==='preset-save'){const c=session.project.captions.find(c=>c.id===required('--id'));if(!c)throw new Error('Unknown caption');saveCaptionPreset(required('--name'),captionAppearance(c));result={presets:captionPresets()};}
+    else if(action==='style'){session.edit({type:'STYLE_CAPTIONS',ids:args.includes('--ids')?required('--ids').split(','):undefined,props:JSON.parse(required('--props'))});mutate=true;}
+    else if(action==='auto'){result={captionsAdded:await session.autoCaption(option('--clip',session.selectedClipId),option('--language','auto'))};}
     else if (action === 'delete') session.edit({ type: 'DELETE_CAPTION', id: required('--id') });
-    else { const caption = { id, startMs: number('--start'), endMs: number('--end'), text: required('--text'), style: option('--style', 'bold-box') as 'bold-box', position: option('--position', 'bottom') as 'bottom',x:args.includes('--x')?number('--x'):undefined,y:args.includes('--y')?number('--y'):undefined,fontSize:args.includes('--font-size')?number('--font-size'):undefined,maxWidth:args.includes('--width')?number('--width'):undefined }; if (action === 'update') session.edit({ type: 'UPDATE_CAPTION', id: required('--id'), props: { startMs: caption.startMs, endMs: caption.endMs, text: caption.text, style: caption.style, position: caption.position,x:caption.x,y:caption.y,fontSize:caption.fontSize,maxWidth:caption.maxWidth } }); else if (action === 'add') session.edit({ type: 'ADD_CAPTION', caption }); else throw new Error('Unknown caption command'); } mutate = true;
+    else { const caption = { id, startMs: number('--start'), endMs: number('--end'), text: required('--text'), style: option('--style', 'bold-box') as 'bold-box', position: option('--position', 'bottom') as 'bottom',x:args.includes('--x')?number('--x'):undefined,y:args.includes('--y')?number('--y'):undefined,fontSize:args.includes('--font-size')?number('--font-size'):undefined,maxWidth:args.includes('--width')?number('--width'):undefined }; if (action === 'update') session.edit({ type: 'UPDATE_CAPTION', id: required('--id'), props: { startMs: caption.startMs, endMs: caption.endMs, text: caption.text, style: caption.style, position: caption.position,x:caption.x,y:caption.y,fontSize:caption.fontSize,maxWidth:caption.maxWidth } }); else if (action === 'add') session.edit({ type: 'ADD_CAPTION', caption }); else throw new Error('Unknown caption command'); mutate = true; } if(['auto','delete'].includes(action))mutate=true;
   } else if (command === 'undo' || command === 'redo') { session.edit({ type: command === 'undo' ? 'UNDO' : 'REDO' }); mutate = true; }
   else if (command === 'export') { const aspect = option('--aspect'); if (aspect && aspect !== '16:9' && aspect !== '9:16') throw new Error('Invalid aspect'); result = { outputPath: await session.engine.exportTimeline(session.project, resolve(required('-o')), { aspect: aspect === '9:16' ? '9:16' : aspect === '16:9' ? '16:9' : undefined, resolution:args.includes('--resolution')?number('--resolution'):undefined,fps:args.includes('--fps')?number('--fps'):undefined,quality:option('--quality','high') as 'high',preset:option('--encoder','auto') as 'auto',overwrite: args.includes('--overwrite') }) }; }
   else if (command === 'frame') result = { outputPath: await session.engine.grabFrame(session.project, resolve(required('-o')), number('--at')) };

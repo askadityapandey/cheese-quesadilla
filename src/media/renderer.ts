@@ -45,6 +45,7 @@ export function compileTimeline(p: Project, assPath: string, options: ExportOpti
       const overlay = p.tracks.find(t=>t.id===c.trackId)!.kind === 'overlay', w = overlay ? Math.max(2, Math.floor(width * c.overlay.scale / 2) * 2) : width, h = overlay ? Math.max(2, Math.floor(height * c.overlay.scale / 2) * 2) : height;
       let filters = `[${i}:v]trim=start=${sec(c.sourceInMs)}:end=${sec(c.sourceOutMs)},setpts=(PTS-STARTPTS)/${c.speed},fps=${fps},scale=${w}:${h}:force_original_aspect_ratio=${c.fit==='contain'?'decrease':'increase'},${c.fit==='contain'?`pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2`:`crop=${w}:${h}`},setsar=1`;
       if (c.zoom.scale !== 1 || c.zoom.targetScale !== 1) filters += `,zoompan=z='${c.zoom.scale}+(${c.zoom.targetScale}-${c.zoom.scale})*min(on/${Math.max(1, Math.round(length * fps / 1000) - 1)},1)':x='(iw-iw/zoom)*${c.zoom.x}':y='(ih-ih/zoom)*${c.zoom.y}':d=1:s=${w}x${h}:fps=${fps}`;
+      if(c.colour)filters+=`,eq=brightness=${c.colour.brightness}:contrast=${c.colour.contrast}:saturation=${c.colour.saturation}`;
       filters += ',format=rgba';
       if (['fade','dissolve'].includes(c.transitionIn.type) && c.transitionIn.durationMs > 0) filters += `,fade=t=in:st=0:d=${sec(c.transitionIn.durationMs)}:alpha=1`;
       const fadeOutMs = c.fadeOutMs || 0;

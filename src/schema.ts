@@ -5,12 +5,16 @@ export interface Asset {
 }
 export interface Track { id: string; kind: 'overlay' | 'video' | 'audio' | 'caption'; muted: boolean; locked: boolean }
 export interface LayerTransform { x: number; y: number; scale: number; rotation: number; opacity: number; crop: { left: number; top: number; right: number; bottom: number } }
-export interface TransformKeyframe extends LayerTransform { timeMs: number }
+export type MotionEasing='linear'|'ease-in'|'ease-out'|'ease-in-out';
+export interface TransformKeyframe extends LayerTransform { timeMs: number; easing?:MotionEasing; easingRange?:number[] }
+export interface ColourAdjustments { brightness:number;contrast:number;saturation:number }
+export interface TimelineMarker {id:string;timeMs:number;label:string}
 export interface Clip {
   id: string; trackId: string; assetId: string; timelineStartMs: number;
   sourceInMs: number; sourceOutMs: number; speed: number; volume: number; normalizeLufs: boolean;
   zoom: { scale: number; targetScale: number; x: number; y: number };
   transitionIn: { type: 'none' | 'fade' | 'dissolve'; durationMs: number };
+  label?:string; colour?:ColourAdjustments;
   fadeOutMs?: number; fit?: 'contain' | 'cover'; transform?: LayerTransform; keyframes?: TransformKeyframe[]; audioFadeInMs?: number; audioFadeOutMs?: number; audioDetached?: boolean;
   overlay: { x: number; y: number; scale: number };
 }
@@ -18,7 +22,7 @@ export interface Caption { id: string; startMs: number; endMs: number; text: str
 export interface Project {
   version: 1; name: string;
   settings: { width: number; height: number; fps: number; aspect: '16:9' | '9:16'; loudnessTargetLufs: number; autoAspect?: boolean };
-  assets: Asset[]; tracks: Track[]; clips: Clip[]; captions: Caption[];
+  assets: Asset[]; tracks: Track[]; clips: Clip[]; captions: Caption[]; markers?:TimelineMarker[];
 }
 export interface Span { startMs: number; endMs: number }
 export const duration = (c: Clip): number => Math.round((c.sourceOutMs - c.sourceInMs) / c.speed);
@@ -42,8 +46,31 @@ export function transformAt(c: Clip, elapsed: number): LayerTransform {
   const keys = c.keyframes || []; if (!keys.length) return base;
   const left = [...keys].reverse().find(k => k.timeMs <= elapsed) || keys[0], right = keys.find(k => k.timeMs > elapsed) || keys[keys.length-1];
   const t = Math.max(0,Math.min(1,(elapsed-left.timeMs)/Math.max(1,right.timeMs-left.timeMs)));
-  const lerp=(a:number,b:number)=>a+(b-a)*t;
+  const eased=keyframeFraction(left,t);
+  const lerp=(a:number,b:number)=>a+(b-a)*eased;
   return { x:lerp(left.x,right.x), y:lerp(left.y,right.y), scale:lerp(left.scale,right.scale), rotation:lerp(left.rotation,right.rotation), opacity:lerp(left.opacity,right.opacity), crop:{ left:lerp(left.crop.left,right.crop.left),top:lerp(left.crop.top,right.crop.top),right:lerp(left.crop.right,right.crop.right),bottom:lerp(left.crop.bottom,right.crop.bottom) } };
+}
+export function easeValue(kind:MotionEasing|undefined,t:number):number {
+  return kind==='ease-in'?t*t:kind==='ease-out'?1-(1-t)*(1-t):kind==='ease-in-out'?(t<.5?2*t*t:1-(-2*t+2)**2/2):t;
+}
+export function keyframeFraction(key:TransformKeyframe,t:number):number {
+  const a=key.easingRange?.[0]??0,b=key.easingRange?.[1]??1,low=easeValue(key.easing,a),high=easeValue(key.easing,b);
+  return (easeValue(key.easing,a+(b-a)*Math.max(0,Math.min(1,t)))-low)/Math.max(1e-12,high-low);
+}
+export function retimeTransformKeys(keys:TransformKeyframe[],factor:number):TransformKeyframe[]{
+  const result:TransformKeyframe[]=[];
+  for(const key of keys){const next={...key,crop:{...key.crop},timeMs:Math.round(key.timeMs*factor)},last=result[result.length-1];if(last&&last.timeMs===next.timeMs){if(next.timeMs>0)result[result.length-1]=next;}else result.push(next);}
+  return result;
+}
+export function sliceTransformKeys(c:Clip,from:number,to:number):TransformKeyframe[]{
+  const keys=c.keyframes||[];if(!keys.length)return [];
+  const times=[from,...keys.filter(k=>k.timeMs>from&&k.timeMs<to).map(k=>k.timeMs),to];
+  return times.filter((t,i)=>i===0||t>times[i-1]).map((at,i)=>{
+    const pose=transformAt(c,at),left=[...keys].reverse().find(k=>k.timeMs<=at)||keys[0],right=keys.find(k=>k.timeMs>at)||keys[keys.length-1];
+    const length=Math.max(1,right.timeMs-left.timeMs),a=left.easingRange?.[0]??0,b=left.easingRange?.[1]??1;
+    const start=Math.max(0,Math.min(1,(at-left.timeMs)/length)),end=Math.max(0,Math.min(1,((times[i+1]??at)-left.timeMs)/length));
+    return {...pose,timeMs:Math.round(at-from),...(right!==left&&end>start?{easing:left.easing||'linear',easingRange:[a+(b-a)*start,a+(b-a)*end]}:{})};
+  });
 }
 function check(ok: unknown, message: string): asserts ok { if (!ok) throw new Error(message); }
 function integer(n: unknown, min = 0): boolean { return typeof n === 'number' && Number.isSafeInteger(n) && n >= min; }
@@ -53,13 +80,16 @@ export function validateProject(value: unknown): Project {
   const p = value as Project;
   check(p.version === 1 && typeof p.name === 'string', 'Unsupported project version or name');
   check(p.settings && integer(p.settings.width, 2) && integer(p.settings.height, 2) && bounded(p.settings.fps, 1, 240) && ['16:9', '9:16'].includes(p.settings.aspect) && bounded(p.settings.loudnessTargetLufs, -70, -5), 'Invalid project settings');
-  for (const list of [p.assets, p.tracks, p.clips, p.captions]) {
+  for (const list of [p.assets, p.tracks, p.clips, p.captions, p.markers||[]]) {
     check(Array.isArray(list), 'Missing project collection');
     check(list.every(x => x !== null && typeof x === 'object' && typeof x.id === 'string' && x.id.length > 0) && new Set(list.map(x => x.id)).size === list.length, 'Invalid or duplicate IDs');
   }
   for (const a of p.assets) check(typeof a.path === 'string' && ['video', 'audio', 'image'].includes(a.kind) && integer(a.durationMs, 1) && typeof a.hasAudio === 'boolean' && (!a.peaks || a.peaks.every(n => bounded(n, 0, 1))), 'Invalid asset');
   for (const t of p.tracks) check(['overlay', 'video', 'audio', 'caption'].includes(t.kind) && typeof t.locked === 'boolean' && typeof t.muted === 'boolean', 'Invalid track');
+  for(const m of p.markers||[])check(integer(m.timeMs)&&typeof m.label==='string'&&m.label.trim().length>0&&m.label.length<=120,'Invalid timeline marker');
   for (const c of p.clips) {
+    check(c.label===undefined||(typeof c.label==='string'&&c.label.length<=120),'Invalid clip label');
+    if(c.colour)check(bounded(c.colour.brightness,-1,1)&&bounded(c.colour.contrast,0,3)&&bounded(c.colour.saturation,0,3),'Invalid colour adjustments');
     const a = p.assets.find(a => a.id === c.assetId), t = p.tracks.find(t => t.id === c.trackId);
     check(a && t && t.kind !== 'caption' && (t.kind === 'audio' || a.kind !== 'audio'), 'Invalid clip reference or track');
     check(integer(c.timelineStartMs) && integer(c.sourceInMs) && integer(c.sourceOutMs, 1) && c.sourceOutMs > c.sourceInMs && c.sourceOutMs <= a.durationMs, 'Invalid clip range');
@@ -70,6 +100,7 @@ export function validateProject(value: unknown): Project {
     for (const value of [c.audioFadeInMs,c.audioFadeOutMs]) check(value===undefined||integer(value), 'Invalid audio fade');
     const transforms = [...(c.transform ? [c.transform] : []), ...(c.keyframes || [])];
     for (const t of transforms) check(bounded(t.x,-2,3)&&bounded(t.y,-2,3)&&bounded(t.scale,.01,8)&&bounded(t.rotation,-36000,36000)&&bounded(t.opacity,0,1)&&t.crop!==undefined&&Object.values(t.crop).every(v=>bounded(v,0,.95))&&t.crop.left+t.crop.right<.99&&t.crop.top+t.crop.bottom<.99,'Invalid layer transform');
+    if(c.keyframes)for(const k of c.keyframes){check(k.easing===undefined||['linear','ease-in','ease-out','ease-in-out'].includes(k.easing),'Invalid keyframe easing');check(k.easingRange===undefined||(Array.isArray(k.easingRange)&&k.easingRange.length===2&&k.easingRange.every(v=>bounded(v,0,1))&&k.easingRange[0]<k.easingRange[1]),'Invalid easing range');}
     if (c.keyframes) check(c.keyframes.every((k,i)=>integer(k.timeMs)&&k.timeMs<=duration(c)&&(i===0||k.timeMs>c.keyframes![i-1].timeMs)), 'Invalid keyframe times');
     check(c.transitionIn && ['none', 'fade', 'dissolve'].includes(c.transitionIn.type) && integer(c.transitionIn.durationMs) && (c.fadeOutMs === undefined || integer(c.fadeOutMs)), 'Invalid fade');
   }

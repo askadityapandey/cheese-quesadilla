@@ -1,3 +1,4 @@
+import {terminateTree} from '../src/media/tasks.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createTestApp } from 'tui';
@@ -74,5 +75,5 @@ test('persistent desktop JSONL process edits, reports invalid input and closes c
     assert.equal(exported.engine, 'kino'); assert.equal(exported.compositedPreview, true); assert.equal(exported.jobs[0].status, 'complete', exported.jobs[0].result); assert.ok(readFileSync(output).length > 1000);
     child.stdin.write(JSON.stringify({ id: 5, action: 'close' }) + '\n');
     const code = await new Promise(r => child.once('exit', r)); assert.equal(code, 0);
-  } finally { child.kill(); await exited; rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); media.cleanup(); }
+  } finally { await terminateTree(child); await exited; rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); media.cleanup(); }
 });

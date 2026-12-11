@@ -80,6 +80,8 @@ pub fn evaluate(t: &Timeline, ms: u64) -> FramePlan {
             let left=c.keyframes.iter().rev().find(|k|k.time_ms<=elapsed).unwrap_or(&c.keyframes[0]);
             let right=c.keyframes.iter().find(|k|k.time_ms>elapsed).unwrap_or(c.keyframes.last().unwrap());
             let fraction=((elapsed as f64-left.time_ms as f64)/(right.time_ms.saturating_sub(left.time_ms).max(1) as f64)).clamp(0.,1.);
+            let low=left.easing.evaluate(left.easing_range[0]);let high=left.easing.evaluate(left.easing_range[1]);
+            let fraction=(left.easing.evaluate(left.easing_range[0]+(left.easing_range[1]-left.easing_range[0])*fraction)-low)/(high-low).max(1e-12);
             let lerp=|a:f64,b:f64|a+(b-a)*fraction;
             x=lerp(left.x,right.x);y=lerp(left.y,right.y);rotation=lerp(left.rotation,right.rotation);opacity=lerp(left.opacity,right.opacity);
             if let Some(v)=&mut viewport {v.scale=lerp(left.scale,right.scale);for i in 0..4 {v.crop[i]=lerp(left.crop[i],right.crop[i]);}}

@@ -1,3 +1,4 @@
+import type {CaptionFormat} from './captions.ts';
 import { definePrimitive } from 'tui';
 import type { Frame, PrimitiveContext, RootProps } from 'tui';
 import { createAgent } from 'tui/agent';
@@ -9,6 +10,7 @@ import type { Session } from './session.ts';
 import type { Command } from './state.ts';
 import type { Clip, Caption } from './schema.ts';
 export interface ActionArgs {
+  query?:string;format?:CaptionFormat;colour?:Clip['colour'];label?:string;
   language?:string; command?:Command; resolution?:number; fps?:number; quality?:'small'|'standard'|'high';
   fit?:Clip['fit']; transform?:Clip['transform']; keyframes?:Clip['keyframes']; audioFadeInMs?:number; audioFadeOutMs?:number; audioDetached?:boolean; x?:number;y?:number;fontSize?:number;maxWidth?:number;
   timeMs?: number; assetId?: string; trackId?: string; timelineStartMs?: number; sourceInMs?: number; sourceOutMs?: number; clipId?: string;
@@ -16,7 +18,7 @@ export interface ActionArgs {
   noiseDb?: number; minDurationMs?: number; id?: string; startMs?: number; endMs?: number; text?: string; style?: Caption['style']; position?: Caption['position'];
   path?: string; outputPath?: string; aspect?: '16:9' | '9:16'; preset?: 'auto' | 'software'; fromMs?: number; toMs?: number; cols?: number; count?: number;
 }
-const names = ['auto_caption','edit_timeline','seek', 'add_clip', 'split_at', 'ripple_delete', 'trim_clip', 'set_clip_effects', 'detect_silences', 'apply_jump_cuts', 'upsert_caption', 'undo', 'redo', 'save_project', 'export_video', 'grab_frame', 'render_contact_sheet'];
+const names = ['find_captions','export_captions','auto_caption','edit_timeline','seek', 'add_clip', 'split_at', 'ripple_delete', 'trim_clip', 'set_clip_effects', 'detect_silences', 'apply_jump_cuts', 'upsert_caption', 'undo', 'redo', 'save_project', 'export_video', 'grab_frame', 'render_contact_sheet'];
 interface Job { id: number; action: string; status: string; result: string }
 export interface AgentHost {
   session: Session;
@@ -27,6 +29,8 @@ export interface AgentHost {
   redraw: () => void;
 }
 export class AgentController {
+  captionQuery:string|null=null;
+  get captionMatches():Caption[]{return this.captionQuery===null?[]:this.studio.session.searchCaptions(this.captionQuery);}
   studio: AgentHost; jobs: Job[] = []; pendingJobs: Promise<void>[] = [];
   constructor(studio: AgentHost) { this.studio = studio; studio.drawAgent = frame => this.draw(frame); }
   parse(args: readonly string[]): ActionArgs { if (args.length > 1) throw new Error('Pass one JSON object in args'); const parsed = JSON.parse(args[0] || '{}'); if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') throw new Error('Action arguments must be an object'); return parsed as ActionArgs; }
@@ -34,7 +38,7 @@ export class AgentController {
     if (action.ref !== 'session' || !names.includes(action.action)) return false;
     try {
       const args = this.parse(action.args), target = args.path || this.studio.session.path;
-      if (action.action === 'export_video' || (action.action === 'save_project' && existsSync(target))) {
+      if (['export_video','export_captions'].includes(action.action) || (action.action === 'save_project' && existsSync(target))) {
         this.studio.requestApproval(`${action.action}: ${args.outputPath || target}`, () => { const error = this.perform(action.action, args); if (error) throw new Error(error); }); return false;
       }
       return true;
@@ -51,13 +55,15 @@ export class AgentController {
     const ms = (v: number | undefined, field: string): number => { if (!Number.isSafeInteger(v) || v! < 0) throw new Error(`Invalid ${field}`); return v!; };
     const history = s.history;
     try {
-      if(action==='edit_timeline'){if(!args.command)throw new Error('Missing command');s.edit({...args.command,origin:'agent'});}
+      if(action==='find_captions'){this.captionQuery=args.query||'';s.status=`Found ${this.captionMatches.length} matching captions`;}
+      else if(action==='export_captions'){s.exportCaptions(string(args.outputPath,'outputPath'),args.format||'srt',true);}
+      else if(action==='edit_timeline'){if(!args.command)throw new Error('Missing command');s.edit({...args.command,origin:'agent'});}
       else if (action === 'seek') studio.playback.seek(ms(args.timeMs, 'timeMs'));
       else if (action === 'add_clip') s.edit({ type: 'ADD_CLIP', assetId: string(args.assetId, 'assetId'), trackId: string(args.trackId, 'trackId'), timelineStartMs: args.timelineStartMs ?? s.playheadMs, sourceInMs: args.sourceInMs, sourceOutMs: args.sourceOutMs, origin: 'agent' });
       else if (action === 'split_at') s.edit({ type: 'SPLIT_AT_PLAYHEAD', timeMs: ms(args.timeMs, 'timeMs'), trackId: args.trackId, origin: 'agent' });
       else if (action === 'ripple_delete') s.edit({ type: 'RIPPLE_DELETE', clipId: string(args.clipId, 'clipId'), origin: 'agent' });
       else if (action === 'trim_clip') { const id = string(args.clipId, 'clipId'); if (args.sourceInMs !== undefined) s.edit({ type: 'TRIM_IN', clipId: id, sourceMs: ms(args.sourceInMs, 'sourceInMs'), origin: 'agent' }); if (args.sourceOutMs !== undefined) s.edit({ type: 'TRIM_OUT', clipId: id, sourceMs: ms(args.sourceOutMs, 'sourceOutMs'), origin: 'agent' }); }
-      else if (action === 'set_clip_effects') { const props: Partial<Clip> = {}; if (args.speed !== undefined) props.speed = args.speed; if (args.volume !== undefined) props.volume = args.volume; if (args.normalizeLufs !== undefined) props.normalizeLufs = args.normalizeLufs; if (args.zoom) props.zoom = args.zoom; if (args.overlay) props.overlay = args.overlay; if (args.transitionIn) props.transitionIn = args.transitionIn; if (args.fadeOutMs !== undefined) props.fadeOutMs = args.fadeOutMs; if(args.fit!==undefined)props.fit=args.fit;if(args.transform)props.transform=args.transform;if(args.keyframes)props.keyframes=args.keyframes;if(args.audioFadeInMs!==undefined)props.audioFadeInMs=args.audioFadeInMs;if(args.audioFadeOutMs!==undefined)props.audioFadeOutMs=args.audioFadeOutMs;if(args.audioDetached!==undefined)props.audioDetached=args.audioDetached; s.edit({ type: 'UPDATE_CLIP_PROPS', clipId: string(args.clipId, 'clipId'), props, origin: 'agent' }); }
+      else if (action === 'set_clip_effects') { const props: Partial<Clip> = {};if(args.colour)props.colour=args.colour;if(args.label!==undefined)props.label=args.label; if (args.speed !== undefined) props.speed = args.speed; if (args.volume !== undefined) props.volume = args.volume; if (args.normalizeLufs !== undefined) props.normalizeLufs = args.normalizeLufs; if (args.zoom) props.zoom = args.zoom; if (args.overlay) props.overlay = args.overlay; if (args.transitionIn) props.transitionIn = args.transitionIn; if (args.fadeOutMs !== undefined) props.fadeOutMs = args.fadeOutMs; if(args.fit!==undefined)props.fit=args.fit;if(args.transform)props.transform=args.transform;if(args.keyframes)props.keyframes=args.keyframes;if(args.audioFadeInMs!==undefined)props.audioFadeInMs=args.audioFadeInMs;if(args.audioFadeOutMs!==undefined)props.audioFadeOutMs=args.audioFadeOutMs;if(args.audioDetached!==undefined)props.audioDetached=args.audioDetached; s.edit({ type: 'UPDATE_CLIP_PROPS', clipId: string(args.clipId, 'clipId'), props, origin: 'agent' }); }
       else if (action === 'upsert_caption') {
         let id = args.id || ''; if (!id) { let n = 1; while (s.project.captions.some(c => c.id === `cap_${n}`)) n++; id = `cap_${n}`; }
         const caption: Caption = { id, startMs: ms(args.startMs, 'startMs'), endMs: ms(args.endMs, 'endMs'), text: string(args.text, 'text'), style: args.style || 'bold-box', position: args.position || 'bottom',x:args.x,y:args.y,fontSize:args.fontSize,maxWidth:args.maxWidth };
@@ -71,18 +77,18 @@ export class AgentController {
       else if (action === 'grab_frame') { const time = ms(args.timeMs, 'timeMs'), path = resolve(string(args.outputPath, 'outputPath')), project = s.project; this.job(action, async () => s.engine.grabFrame(project, path, time)); }
       else if (action === 'render_contact_sheet') { const from = ms(args.fromMs, 'fromMs'), to = ms(args.toMs, 'toMs'), path = resolve(string(args.outputPath, 'outputPath')), project = s.project; this.job(action, async () => s.engine.extractContactSheet(project, path, from, to, args.cols, args.count)); }
       else throw new Error('Unknown action');
-      studio.redraw(); if (!['seek', 'export_video', 'grab_frame', 'render_contact_sheet', 'save_project', 'detect_silences', 'apply_jump_cuts'].includes(action)) studio.playback.requestFrame(); return '';
+      studio.redraw(); if (!['find_captions','export_captions','seek', 'export_video', 'grab_frame', 'render_contact_sheet', 'save_project', 'detect_silences', 'apply_jump_cuts'].includes(action)) studio.playback.requestFrame(); return '';
     } catch (error) { s.history = history; s.dirty = s.contentJson !== s.savedJson; studio.redraw(); return String(error); }
   }
   draw(frame: Frame): void {
     const actions: Record<string, (args: readonly string[]) => string> = {};
     for (const name of names) actions[name] = args => { try { return this.perform(name, this.parse(args)); } catch (error) { return String(error); } };
-    SessionAgent.Root(frame, { id: 'session', label: 'SPLICE session', timeline: JSON.stringify(this.studio.session.snapshot()), diff: this.studio.session.history.lastAgentBatch, jobs: JSON.stringify(this.jobs), approval: !!this.studio.pending, actions }, () => {});
+    SessionAgent.Root(frame, { id: 'session', label: 'SPLICE session', captionMatches:JSON.stringify(this.captionMatches), timeline: JSON.stringify(this.studio.session.snapshot()), diff: this.studio.session.history.lastAgentBatch, jobs: JSON.stringify(this.jobs), approval: !!this.studio.pending, actions }, () => {});
   }
   server() { return spliceAgentServer(action => this.allow(action)); }
   connect(app: AgentApp) { return createAgent(app, { allow: action => this.allow(action) }); }
 }
-interface SessionAgentProps extends RootProps { timeline: string; diff: string[]; jobs: string; approval: boolean; actions: Record<string, (args: readonly string[]) => string> }
+interface SessionAgentProps extends RootProps { captionMatches:string; timeline: string; diff: string[]; jobs: string; approval: boolean; actions: Record<string, (args: readonly string[]) => string> }
 const SessionAgent = definePrimitive({ name: 'splice-session', state: (_context: PrimitiveContext<SessionAgentProps>) => ({}), api: () => ({}), agent: root => {
-  return { state: { timeline: root.props.timeline, lastAgentBatch: root.props.diff, jobs: root.props.jobs, approvalPending: root.props.approval }, items: [], actions: root.props.actions };
+  return { state: { captionMatches:root.props.captionMatches, timeline: root.props.timeline, lastAgentBatch: root.props.diff, jobs: root.props.jobs, approvalPending: root.props.approval }, items: [], actions: root.props.actions };
 }, slots: (_slot, Root) => ({ Root }) });

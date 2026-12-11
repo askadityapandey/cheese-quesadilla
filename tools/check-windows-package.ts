@@ -1,3 +1,5 @@
+import {terminateTree} from '../src/media/tasks.ts';
+import type {ChildProcess} from 'node:child_process';
 import {spawnSync,spawn} from 'node:child_process';
 import {join,resolve} from 'node:path';
 import {mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
@@ -7,7 +9,7 @@ const portable=resolve('dist/cheese-quesadilla-windows-x64'),dir=mkdtempSync(joi
 const env={...process.env};for(const key of Object.keys(env))if(/^(path|SPLICE_.*|CQ_SETTINGS_DIR)$/i.test(key))delete env[key];
 env.Path=join(process.env.SystemRoot||'C:/Windows','System32');env.TEMP=dir;env.TMP=dir;env.CQ_SETTINGS_DIR=join(dir,'settings');env.LOCALAPPDATA=join(dir,'appdata');
 const root=join(env.LOCALAPPDATA,'Programs','Cheese Quesadilla');
-const engine=join(root,'splice-engine.exe');
+const engine=join(root,'splice-engine.exe');const owned:ChildProcess[]=[];
 function run(file:string,args:string[]){const r=spawnSync(file,args,{cwd:dir,env,encoding:'utf8',windowsHide:true,timeout:120000,maxBuffer:8*1024*1024});assert.equal(r.status,0,String(r.error||'')+r.stderr+r.stdout);return r.stdout;}
 const cli=(...args:string[])=>JSON.parse(run(engine,[...args,'--json']));
 try{
@@ -20,15 +22,27 @@ try{
   cli('duplicate',project,'--clips',id,'--at','4000');assert.equal(cli('inspect',project).clips.length,2);cli('undo',project);
   cli('detach-audio',project,'--clip',id,'--track','A2');assert.equal(cli('inspect',project).clips.length,2);cli('undo',project);
   const transform={x:.3,y:.5,scale:.6,rotation:15,opacity:1,crop:{left:0,top:0,right:0,bottom:0}};
-  cli('effects',project,'--clip',id,'--props',JSON.stringify({transform,keyframes:[{...transform,timeMs:0},{...transform,timeMs:4000,x:.7,rotation:0}]}));
+  cli('effects',project,'--clip',id,'--props',JSON.stringify({label:"Opening shot",colour:{brightness:.05,contrast:1.1,saturation:.5},transform,keyframes:[{...transform,timeMs:0,easing:"ease-in-out"},{...transform,timeMs:4000,x:.7,rotation:0}]}));
   result=cli('caption','auto',project,'--clip',id,'--language','en');assert.ok(result.timeline.captions.length>0);
+  cli('marker','add',project,'--at','1500','--label','First beat');assert.equal(cli('marker','list',project).markers[0].label,'First beat');
+  const cap=result.timeline.captions[0];assert.ok(cli('caption','find',project,'--query',cap.text.split(' ')[0]).captions.length>0);
+  result=cli('caption','add',project,'--start','100','--end','500','--text','नमस्ते — café');assert.ok(cli('caption','find',project,'--query','CAFÉ').captions.length>0);
+  cli('caption','style',project,'--props',JSON.stringify({style:'minimal',position:'bottom',fontSize:64,maxWidth:.75}));
+  cli('caption','preset-save',project,'--id',cap.id,'--name','Quick style');assert.ok(cli('caption','presets',project).presets.some((p:any)=>p.name==='Quick style'));
+  cli('caption','export',project,'-o',join(dir,'captions.srt'),'--format','srt');assert.ok(readFileSync(join(dir,'captions.srt'),'utf8').includes('-->'));
   cli('frame',project,'--at','500','-o',join(dir,'frame.png'));
   const out=join(dir,'finished.mp4');cli('export',project,'-o',out,'--resolution','360','--fps','24','--quality','small','--encoder','software');
   const probe=JSON.parse(run(join(root,'media-tools','ffprobe.exe'),['-v','error','-show_streams','-of','json',out]));const video=probe.streams.find((s:any)=>s.codec_type==='video');assert.deepEqual([video.width,video.height],[360,640]);
-  const backend=spawn(engine,['--desktop-backend',project],{cwd:dir,env,windowsHide:true,stdio:['pipe','pipe','pipe']});let stdout='',stderr='';backend.stdout.on('data',c=>stdout+=c);backend.stderr.on('data',c=>stderr+=c);
-  const exit=new Promise<number|null>(r=>backend.once('exit',r));backend.stdin.write(JSON.stringify({id:1,action:'seek',timeMs:500})+'\n');await new Promise(r=>setTimeout(r,3500));backend.stdin.write(JSON.stringify({id:2,action:'close',discard:true})+'\n');const timer=setTimeout(()=>backend.kill(),20000);const code=await exit;clearTimeout(timer);assert.equal(code,0,stderr);const messages=stdout.split(/\r?\n/).filter(Boolean).map(s=>JSON.parse(s));assert.ok(messages.some(m=>m.type==='frame'),'Native backend produced a frame');assert.ok(messages.some(m=>m.type==='state'&&m.timeline?.captions?.length),'Native state contains captions');
+  const backend=spawn(engine,['--desktop-backend',project],{cwd:dir,env,windowsHide:true,stdio:['pipe','pipe','pipe']});let stdout='',stderr='';owned.push(backend);backend.stdout.on('data',c=>stdout+=c);backend.stderr.on('data',c=>stderr+=c);
+  const exit=new Promise<number|null>(r=>backend.once('exit',r));for(const request of [{id:1,action:'copy_attributes',clipId:id},{id:2,action:'paste_attributes',clipIds:[id],groups:['colour']},{id:3,action:'export_captions',path:join(dir,'backend.vtt'),format:'vtt'},{id:4,action:'save_caption_preset',captionId:cap.id,name:'Backend style'},{id:5,action:'seek',timeMs:500}])backend.stdin.write(JSON.stringify(request)+'\n');await new Promise(r=>setTimeout(r,3500));
+  const bridge=spawn(engine,['mcp'],{cwd:dir,env,windowsHide:true,stdio:['pipe','pipe','pipe']});owned.push(bridge);const replies=new Map<number,(r:any)=>void>();let wire='';bridge.stdout!.on('data',chunk=>{wire+=chunk;const lines=wire.split('\n');wire=lines.pop()||'';for(const line of lines)if(line.trim()){const reply=JSON.parse(line);replies.get(reply.id)?.(reply);}});
+  const call=(id:number,method:string,params:object)=>new Promise<any>((done,fail)=>{const timer=setTimeout(()=>fail(new Error(`Native MCP ${method} timed out`)),15000);replies.set(id,value=>{clearTimeout(timer);done(value);});bridge.stdin!.write(JSON.stringify({jsonrpc:'2.0',id,method,params})+'\n');});
+  await call(1,'initialize',{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'package-check',version:'1'}});
+  const found=await call(2,'tools/call',{name:'act',arguments:{steps:[{ref:'session',action:'find_captions',args:[JSON.stringify({query:'café'})]}]}});assert.equal(JSON.parse(found.result.content[0].text).ok,true);
+  const snapshot=await call(3,'tools/call',{name:'snapshot',arguments:{}});const component=JSON.parse(snapshot.result.content[0].text).components.find((c:any)=>c.ref==='session');assert.ok(JSON.parse(component.state.captionMatches).some((c:any)=>c.text.includes('नमस्ते')),'Native MCP exposes structured live caption matches');await terminateTree(bridge);
+  backend.stdin.write(JSON.stringify({id:6,action:'close',discard:true})+'\n');const timer=setTimeout(()=>backend.kill(),20000);const code=await exit;clearTimeout(timer);assert.equal(code,0,stderr);const messages=stdout.split(/\r?\n/).filter(Boolean).map(s=>JSON.parse(s));assert.ok(messages.some(m=>m.type==='response'&&m.id===4&&m.ok),'Native backend handles saved appearances');assert.ok(readFileSync(join(dir,'backend.vtt'),'utf8').startsWith('WEBVTT'));assert.ok(messages.some(m=>m.type==='frame'),'Native backend produced a frame');assert.ok(messages.some(m=>m.type==='state'&&m.timeline?.captions?.length),'Native state contains captions');
   mkdirSync('dist/qa',{recursive:true});run(join(root,'cheese-quesadilla.exe'),['--scene','demo','--snap',resolve('dist/qa/packaged-desktop.png'),'--size','1440x900','--scale','1']);
-  writeFileSync('dist/qa/clean-path.json',JSON.stringify({passed:true,environment:'Existing Windows host with PATH restricted to System32; Node/Rust/dev tools unavailable to child applications',checks:['per-user install/uninstall with isolated app-data and no Start Menu changes','native CLI project/import/portrait/transform/local captions/frame/export','native desktop backend state and RGBA frames','packaged Rune desktop offscreen render'],captionCount:result.timeline.captions.length,exportDimensions:[video.width,video.height]},null,2));
+  writeFileSync('dist/qa/clean-path.json',JSON.stringify({passed:true,environment:'Existing Windows host with PATH restricted to System32; Node/Rust/dev tools unavailable to child applications',checks:['per-user install/uninstall with isolated app-data and no Start Menu changes','native CLI project/import/portrait/transform/local captions/frame/export','native marker/label/easing/colour/caption-search/export/preset commands','native desktop backend attributes, appearances, state and RGBA frames','native MCP caption search with structured results','packaged Rune desktop offscreen render'],captionCount:result.timeline.captions.length,exportDimensions:[video.width,video.height]},null,2));
   run(powershell,['-NoProfile','-ExecutionPolicy','Bypass','-File',join(root,'Uninstall.ps1')]);assert.ok(readFileSync(project,'utf8').includes('Clean environment'));
   console.log('Package passed with only System32 on PATH: native CLI, local captions, Kino export, desktop backend and Rune rendering.');
-}finally{rmSync(dir,{recursive:true,force:true,maxRetries:20,retryDelay:200});}
+}finally{for(const child of owned)if(child.exitCode===null)await terminateTree(child);rmSync(dir,{recursive:true,force:true,maxRetries:20,retryDelay:200});}

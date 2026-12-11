@@ -66,6 +66,43 @@ a content-dependent size estimate, progress, cancellation and retry. Rendering
 finishes in the temporary cache before replacing the chosen output; cancellation
 preserves an existing output. Proxy preparation can also be paused/resumed.
 
+## Captions, reusable edits and finishing
+
+Open **Captions** in the media library, or press **Ctrl+F**, to search transcript
+words and jump to their actual timeline timestamps. Each result has an Edit
+button. Export all captions as **SRT**, **WebVTT** or plain text without rendering
+video; overlapping cues, Unicode text and millisecond timestamps are preserved.
+The browser shows the first 80 matches; refine the query for longer transcripts.
+
+The caption editor can apply appearance to all captions in one undo. It changes
+style/size/wrapping/placement while keeping every caption's words and timing.
+Save a named appearance preset and reuse it in another project from the caption
+browser. Up to 30 presets live in local app-data, outside the project/repository.
+
+**Edit → Copy attributes / Paste attributes**, or **Ctrl+Shift+C/V**, reuses only
+the chosen groups: framing/transforms, animation, colour, or audio. Select several
+clips with Shift first. Animation stretches to each target's duration; media,
+source trims, clip positions and playback speed stay unchanged. Locked tracks
+reject the whole operation and one undo reverses the paste.
+
+The inspector's **Keyframes** panel offers linear, ease-in, ease-out and ease-in/
+out motion, previous/next navigation and keyframe deletion. Easing applies after
+the current keyframe. Trimming and splitting preserve the original curve through
+sliced easing intervals. **Colour** adjusts brightness, contrast and saturation
+with a reset button. Kino applies the same grade and easing to preview and export.
+
+Press **M** to add a marker at the playhead. **Edit → Markers** lists and renames,
+retimes or deletes markers. Click a ruler marker to seek; clip edges snap to them.
+Markers are absolute timeline bookmarks, do not follow clip/ripple moves, and do
+not extend video exports. **Name** (Rename clip) changes its timeline/inspector label
+without renaming the media file.
+
+The source-backed priorities and remaining work are recorded in
+[research/features.json](research/features.json). This is a qualitative reading
+of public discussions, not a representative survey or a claim about the current
+feature set of another editor. The next backlog is audio ducking, speed ramps,
+masks/chroma key and local microphone recording.
+
 ## Native desktop studio (Windows)
 
 Run `dist/cheese-quesadilla.exe` by double-clicking it, or in PowerShell:
@@ -103,7 +140,7 @@ Studio C++ Build Tools and Windows SDK, and the scriptc setup described below:
 rustup toolchain install 1.99.1 --profile minimal
 npm ci
 npm run build:kino
-node --test
+npm test
 npm run setup:captions
 npm run build:desktop
 npm run package:windows
@@ -160,7 +197,7 @@ need Node or `node_modules`.
 ```sh
 npm ci
 npm run build:kino
-node --test
+npm test
 npm run build
 ```
 
@@ -384,3 +421,28 @@ project. `node tools/check-windows-package.ts` runs native CLI, local ASR,
 Kino export, desktop backend and Rune offscreen checks with only System32 on PATH.
 This is an isolated-PATH host check, not a clean Windows VM or a physical
 long-duration audio-device synchronization measurement.
+
+New headless workflow examples:
+
+```sh
+splice caption find film.splice.json --query "opening sentence" --json
+splice caption export film.splice.json -o captions.srt --format srt --json
+splice caption style film.splice.json --props '{"style":"minimal","position":"bottom","fontSize":64,"maxWidth":0.8}' --json
+splice caption preset-save film.splice.json --id cap_1 --name "My brand" --json
+splice paste-attributes film.splice.json --from clip_1 --clips clip_2,clip_3 --groups animation,colour --json
+splice marker add film.splice.json --at 1500 --label "First beat" --json
+splice effects film.splice.json --clip clip_1 --props '{"label":"Opening shot","colour":{"brightness":0.05,"contrast":1.1,"saturation":0.8}}' --json
+```
+
+Each transform keyframe optionally accepts `easing` (`linear`, `ease-in`,
+`ease-out`, `ease-in-out`). The optional `easingRange` is retained when slicing a
+curve; ordinary new keyframes can omit it. MCP exposes `find_captions` and
+`export_captions`; exports require human approval, and generic `edit_timeline`
+handles markers, selective paste and bulk styling with agent diff/review.
+
+The integration suite starts actual GPU compositors, FFmpeg and local speech
+recognition workers. `npm test` bounds test-file concurrency to two so an 8 GB
+Windows host is not asked to initialize many GPU contexts and encoders together.
+Assertions and media checks are unchanged; this bounds the test workload rather
+than retrying failed renders. `node --test --test-concurrency=2 test/*.test.ts`
+is the equivalent direct command.

@@ -30,6 +30,7 @@ pub fn pose(clip: &Value, at: f64) -> Value {
     let t = ((elapsed - number(&left["timeMs"], 0.))
         / (number(&right["timeMs"], 0.) - number(&left["timeMs"], 0.)).max(1.))
     .clamp(0., 1.);
+    let t = eased_fraction(left, t);
     let mut p = base;
     for key in ["x", "y", "scale", "rotation", "opacity"] {
         let a = number(&left[key], number(&p[key], 0.));
@@ -41,6 +42,28 @@ pub fn pose(clip: &Value, at: f64) -> Value {
     }
     p
 }
+fn ease(kind: &str, t: f64) -> f64 {
+    match kind {
+        "ease-in" => t * t,
+        "ease-out" => 1. - (1. - t) * (1. - t),
+        "ease-in-out" => {
+            if t < 0.5 {
+                2. * t * t
+            } else {
+                1. - (-2. * t + 2.).powi(2) / 2.
+            }
+        }
+        _ => t,
+    }
+}
+fn eased_fraction(key: &Value, t: f64) -> f64 {
+    let a = number(&key["easingRange"][0], 0.);
+    let b = number(&key["easingRange"][1], 1.);
+    let kind = key["easing"].as_str().unwrap_or("linear");
+    let lo = ease(kind, a);
+    let hi = ease(kind, b);
+    (ease(kind, a + (b - a) * t) - lo) / (hi - lo).max(1e-12)
+}
 pub fn command(clip: &Value, at: f64, pose: Value, force_key: bool) -> Value {
     let mut props = json!({"transform":pose});
     if force_key || clip["keyframes"].as_array().is_some_and(|k| !k.is_empty()) {
@@ -48,9 +71,20 @@ pub fn command(clip: &Value, at: f64, pose: Value, force_key: bool) -> Value {
             .clamp(0., number(&clip["durationMs"], 1.))
             .round();
         let mut keys = clip["keyframes"].as_array().cloned().unwrap_or_default();
+        let existing = keys
+            .iter()
+            .find(|k| number(&k["timeMs"], 0.) == time)
+            .cloned();
         keys.retain(|k| number(&k["timeMs"], 0.) != time);
         let mut key = props["transform"].clone();
         key["timeMs"] = json!(time);
+        if let Some(old) = existing {
+            for name in ["easing", "easingRange"] {
+                if !old[name].is_null() {
+                    key[name] = old[name].clone();
+                }
+            }
+        }
         keys.push(key);
         keys.sort_by(|a, b| number(&a["timeMs"], 0.).total_cmp(&number(&b["timeMs"], 0.)));
         props["keyframes"] = json!(keys);

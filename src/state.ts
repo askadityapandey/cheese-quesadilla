@@ -1,6 +1,11 @@
-import { createClip, duration, endOf, parseSrt, validateProject, transformAt } from './schema.ts';
-import type { Asset, Caption, Clip, Project, Span, Track } from './schema.ts';
+import type {CaptionAppearance} from './captions.ts';
+import { createClip, duration, endOf, parseSrt, validateProject, transformAt, sliceTransformKeys, retimeTransformKeys } from './schema.ts';
+import type { Asset, Caption, Clip, Project, Span, Track, TimelineMarker } from './schema.ts';
 type BaseCommand =
+  | { type:'UPSERT_MARKER'; marker:TimelineMarker }
+  | { type:'DELETE_MARKER';id:string }
+  | { type:'STYLE_CAPTIONS';ids?:string[];props:Partial<CaptionAppearance> }
+  | { type:'PASTE_ATTRIBUTES';source:Clip;clipIds:string[];groups:string[] }
   | { type: 'IMPORT_ASSET'; asset: Asset }
   | { type: 'BATCH'; commands: Command[] }
   | { type: 'ADD_TRACK'; track: Track }
@@ -18,7 +23,7 @@ type BaseCommand =
   | { type: 'DELETE_CLIP'; clipId: string }
   | { type: 'TRIM_IN' | 'TRIM_OUT'; clipId: string; timeMs?: number; deltaMs?: number; sourceMs?: number }
   | { type: 'MOVE_CLIP'; clipId: string; trackId?: string; timeMs: number; snapMs?: number }
-  | { type: 'UPDATE_CLIP_PROPS'; clipId: string; props: Partial<Pick<Clip, 'speed' | 'volume' | 'normalizeLufs' | 'zoom' | 'overlay' | 'transitionIn' | 'fadeOutMs' | 'fit' | 'transform' | 'keyframes' | 'audioFadeInMs' | 'audioFadeOutMs' | 'audioDetached'>> }
+  | { type: 'UPDATE_CLIP_PROPS'; clipId: string; props: Partial<Pick<Clip, 'speed' | 'volume' | 'normalizeLufs' | 'zoom' | 'overlay' | 'transitionIn' | 'fadeOutMs' | 'fit' | 'transform' | 'keyframes' | 'audioFadeInMs' | 'audioFadeOutMs' | 'audioDetached' | 'colour' | 'label'>> }
   | { type: 'APPLY_SILENCE_CUTS'; clipId: string; spans: Span[] }
   | { type: 'ADD_CAPTION'; caption: Caption }
   | { type: 'ADD_CAPTIONS'; captions: Caption[] }
@@ -34,7 +39,7 @@ export interface History { project: Project; past: Project[]; future: Project[];
 const copy = <T>(v: T): T => JSON.parse(JSON.stringify(v));
 export const createHistory = (project: Project): History => ({ project: copy(validateProject(project)), past: [], future: [], lastAgentBatch: [], agentBaseline: null, humanSinceAgent: [], commands: [] });
 function nextId(p: Project, prefix: string): string {
-  const ids = new Set([...p.clips.map(c => c.id), ...p.captions.map(c => c.id)]);
+  const ids = new Set([...p.clips.map(c => c.id), ...p.captions.map(c => c.id), ...(p.markers||[]).map(m=>m.id)]);
   let i = 1; while (ids.has(`${prefix}_${i}`)) i++; return `${prefix}_${i}`;
 }
 function unlocked(p: Project, trackId: string): boolean {
@@ -46,9 +51,8 @@ function clipById(p: Project, id: string): Clip {
   const c = p.clips.find(c => c.id === id); if (!c) throw new Error('Unknown clip'); return c;
 }
 function motionRange(c:Clip,sourceIn:number,sourceOut:number):Partial<Clip>{
-  if(!c.keyframes?.length)return {};const offset=(sourceIn-c.sourceInMs)/c.speed,length=Math.round((sourceOut-sourceIn)/c.speed),first=transformAt(c,offset),last=transformAt(c,offset+length);
-  const keys=[{...first,timeMs:0},...c.keyframes.filter(k=>k.timeMs>offset&&k.timeMs<offset+length).map(k=>({...k,timeMs:Math.round(k.timeMs-offset)})),{...last,timeMs:length}];
-  return {transform:first,keyframes:keys.filter((k,i)=>i===0||k.timeMs>keys[i-1].timeMs)};
+  if(!c.keyframes?.length)return {};const offset=(sourceIn-c.sourceInMs)/c.speed,length=Math.round((sourceOut-sourceIn)/c.speed),first=transformAt(c,offset);
+  return {transform:first,keyframes:sliceTransformKeys(c,offset,offset+length)};
 }
 function place(p: Project, c: Clip, wanted: number, snapMs = 0): number {
   const others = p.clips.filter(o => o.id !== c.id && o.trackId === c.trackId).sort((a, b) => a.timelineStartMs - b.timelineStartMs);
@@ -61,6 +65,24 @@ export function reduceProject(original: Project, command: Exclude<CoreCommand, {
   const p = copy(original), cmd = command;
   if (cmd.type === 'BATCH') {
     let next = original; for (const child of cmd.commands) { if (['UNDO','REDO','ACCEPT_AGENT_BATCH','REJECT_AGENT_BATCH','BATCH'].includes(child.type)) throw new Error('Invalid batch command'); next = reduceProject(next, child as Exclude<CoreCommand, {type:'UNDO'|'REDO'}>); } return next;
+  } else if(cmd.type==='UPSERT_MARKER') {
+    p.markers=[...(p.markers||[]).filter(m=>m.id!==cmd.marker.id),copy(cmd.marker)].sort((a,b)=>a.timeMs-b.timeMs||a.id.localeCompare(b.id));
+  } else if(cmd.type==='DELETE_MARKER') {
+    if(!(p.markers||[]).some(m=>m.id===cmd.id))return original;p.markers=(p.markers||[]).filter(m=>m.id!==cmd.id);
+  } else if(cmd.type==='STYLE_CAPTIONS') {
+    if(!unlocked(p,'T1'))return original;
+    if(Object.keys(cmd.props).some(k=>!['style','position','fontSize','maxWidth','x','y'].includes(k)))throw new Error('Unknown caption appearance');
+    for(const c of p.captions)if(!cmd.ids||cmd.ids.includes(c.id)){if(cmd.props.position!==undefined){delete c.x;delete c.y;}Object.assign(c,copy(cmd.props));}
+  } else if(cmd.type==='PASTE_ATTRIBUTES') {
+    if(!cmd.groups.length||cmd.groups.some(g=>!['transform','animation','audio','colour'].includes(g)))throw new Error('Choose transform, animation, audio or colour attributes');
+    if(p.clips.some(c=>cmd.clipIds.includes(c.id)&&!unlocked(p,c.trackId)))return original;
+    const source=cmd.source,sourceLength=duration(source);if(!Number.isFinite(sourceLength)||sourceLength<=0)throw new Error('Invalid attribute source');
+    for(const c of p.clips.filter(c=>cmd.clipIds.includes(c.id))){
+      if(cmd.groups.includes('transform')){const asset=p.assets.find(a=>a.id===source.assetId);c.fit=source.fit||((asset?.height||0)>(asset?.width||0)&&p.settings.width>p.settings.height?'contain':'cover');c.overlay=copy(source.overlay);c.zoom=copy(source.zoom);if(source.transform)c.transform=copy(source.transform);else delete c.transform;}
+      if(cmd.groups.includes('animation')){const length=duration(c);c.keyframes=retimeTransformKeys(source.keyframes||[],length/sourceLength);}
+      if(cmd.groups.includes('colour'))c.colour=copy(source.colour||{brightness:0,contrast:1,saturation:1});
+      if(cmd.groups.includes('audio')){c.volume=source.volume;c.normalizeLufs=source.normalizeLufs;c.audioFadeInMs=Math.min(duration(c),source.audioFadeInMs||0);c.audioFadeOutMs=Math.min(duration(c),source.audioFadeOutMs||0);}
+    }
   } else if (cmd.type === 'UPDATE_PROJECT') {
     if(cmd.name!==undefined) p.name=cmd.name; if(cmd.settings) Object.assign(p.settings,cmd.settings);
   } else if (cmd.type === 'ADD_TRACK') {
@@ -152,7 +174,7 @@ export function reduceProject(original: Project, command: Exclude<CoreCommand, {
     } else if (cmd.type === 'MOVE_CLIP') {
       if (cmd.trackId) { if (!unlocked(p, cmd.trackId)) return original; c.trackId = cmd.trackId; }
       c.timelineStartMs = place(p, c, cmd.timeMs, cmd.snapMs);
-    } else if (cmd.type === 'UPDATE_CLIP_PROPS') { if (Object.keys(cmd.props).some(k => !['speed', 'volume', 'normalizeLufs', 'zoom', 'overlay', 'transitionIn', 'fadeOutMs', 'fit', 'transform', 'keyframes', 'audioFadeInMs', 'audioFadeOutMs', 'audioDetached'].includes(k))) throw new Error('Unknown clip property'); const oldSpeed=c.speed;Object.assign(c, copy(cmd.props));if(cmd.props.speed!==undefined&&cmd.props.keyframes===undefined&&c.keyframes){const keys=c.keyframes.map(k=>({...k,timeMs:Math.round(k.timeMs*oldSpeed/c.speed)}));c.keyframes=keys.filter((k,i)=>i===0||k.timeMs>keys[i-1].timeMs);} }
+    } else if (cmd.type === 'UPDATE_CLIP_PROPS') { if (Object.keys(cmd.props).some(k => !['speed', 'volume', 'normalizeLufs', 'zoom', 'overlay', 'transitionIn', 'fadeOutMs', 'fit', 'transform', 'keyframes', 'audioFadeInMs', 'audioFadeOutMs', 'audioDetached', 'colour', 'label'].includes(k))) throw new Error('Unknown clip property'); const oldSpeed=c.speed;Object.assign(c, copy(cmd.props));if(cmd.props.speed!==undefined&&cmd.props.keyframes===undefined&&c.keyframes){c.keyframes=retimeTransformKeys(c.keyframes,oldSpeed/c.speed);} }
     else if (cmd.type === 'APPLY_SILENCE_CUTS') {
       const spans: Span[] = [];
       for (const span of [...cmd.spans].sort((a, b) => a.startMs - b.startMs)) {
@@ -204,8 +226,8 @@ export function dispatch(state: History, cmd: Command): History {
   next.commands = [...state.commands, { ...cmd, origin }].slice(-200);
   if (origin === 'agent') {
     const baseline = state.agentBaseline !== null ? state.agentBaseline : state.project; next.agentBaseline = baseline;
-    const before = new Map<string, string>(); for (const c of state.project.clips) before.set(c.id, JSON.stringify(c)); for (const c of state.project.captions) before.set(c.id, JSON.stringify(c));
-    const after = new Map<string, string>(); for (const c of next.project.clips) after.set(c.id, JSON.stringify(c)); for (const c of next.project.captions) after.set(c.id, JSON.stringify(c));
+    const before = new Map<string, string>(); for (const c of state.project.clips) before.set(c.id, JSON.stringify(c)); for (const c of state.project.captions) before.set(c.id, JSON.stringify(c));for(const m of state.project.markers||[])before.set(m.id,JSON.stringify(m));
+    const after = new Map<string, string>(); for (const c of next.project.clips) after.set(c.id, JSON.stringify(c)); for (const c of next.project.captions) after.set(c.id, JSON.stringify(c));for(const m of next.project.markers||[])after.set(m.id,JSON.stringify(m));
     next.lastAgentBatch = [...new Set([...state.lastAgentBatch, ...[...before.keys(), ...after.keys()].filter(id => before.get(id) !== after.get(id))])];
   } else if (state.agentBaseline) next.humanSinceAgent = [...state.humanSinceAgent, core];
   return next;

@@ -268,9 +268,10 @@ impl Clip {
     }
 }
 fn cover_fit()->String { "cover".into() }
+fn full_easing_range()->[f64;2] {[0.,1.]}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all="camelCase", deny_unknown_fields)]
-pub struct LayerKeyframe { pub time_ms:u64, pub x:f64, pub y:f64, pub scale:f64, pub rotation:f64, pub opacity:f64, pub crop:[f64;4] }
+pub struct LayerKeyframe { #[serde(default)] pub easing:Easing, #[serde(default="full_easing_range")] pub easing_range:[f64;2], pub time_ms:u64, pub x:f64, pub y:f64, pub scale:f64, pub rotation:f64, pub opacity:f64, pub crop:[f64;4] }
 /// Fixed canvas-relative rectangle with cover-cropped source and zoom anchors.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -537,7 +538,7 @@ impl Timeline {
                 }
             }
             for (index,k) in c.keyframes.iter().enumerate() {
-                if k.time_ms>c.duration_ms() || (index>0&&k.time_ms<=c.keyframes[index-1].time_ms) || ![k.x,k.y,k.scale,k.rotation,k.opacity].iter().all(|n|n.is_finite()) || !(-2.0..=3.).contains(&k.x)||!(-2.0..=3.).contains(&k.y)||!(0.01..=8.).contains(&k.scale)||!(0.0..=1.).contains(&k.opacity)||!k.crop.iter().all(|n|n.is_finite()&&(0.0..=0.95).contains(n))||k.crop[0]+k.crop[2]>=0.99||k.crop[1]+k.crop[3]>=0.99 {
+                if !k.easing_range.iter().all(|n|n.is_finite()&&(0.0..=1.0).contains(n))||k.easing_range[0]>=k.easing_range[1]||k.time_ms>c.duration_ms() || (index>0&&k.time_ms<=c.keyframes[index-1].time_ms) || ![k.x,k.y,k.scale,k.rotation,k.opacity].iter().all(|n|n.is_finite()) || !(-2.0..=3.).contains(&k.x)||!(-2.0..=3.).contains(&k.y)||!(0.01..=8.).contains(&k.scale)||!(0.0..=1.).contains(&k.opacity)||!k.crop.iter().all(|n|n.is_finite()&&(0.0..=0.95).contains(n))||k.crop[0]+k.crop[2]>=0.99||k.crop[1]+k.crop[3]>=0.99 {
                     add(Some(&c.id),"keyframe","keyframes","Invalid keyframe","Use ordered clip-relative times and valid transforms");
                 }
             }

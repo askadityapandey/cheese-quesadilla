@@ -1,0 +1,97 @@
+{
+  "reviewedOn": "2026-12-11",
+  "method": "Qualitative sample of public Reddit discussions plus inspection of the existing editor. Priorities are product judgments, not a representative user survey. Historical complaints are evidence of workflow needs, not claims about current competing products.",
+  "features": [
+    {
+      "id": "caption-workflow",
+      "status": "implemented",
+      "priority": 1,
+      "scope": "Searchable captions, timestamp seeking, SRT/VTT/TXT export and bulk caption appearance",
+      "sources": [
+        "https://www.reddit.com/r/CapCut/comments/1buhyu3/capcut_used_to_export_my_captions_now_it_doesnt/",
+        "https://www.reddit.com/r/CapCut/comments/1wi8ndm/playhead_doesnt_move_to_the_selected_caption_im/",
+        "https://www.reddit.com/r/CapCut/comments/1y76x71/cant_reuse_caption_styles/"
+      ]
+    },
+    {
+      "id": "paste-attributes",
+      "status": "implemented",
+      "priority": 1,
+      "scope": "Selective paste of transforms, animation, audio and colour to multiple clips in one undo",
+      "sources": [
+        "https://www.reddit.com/r/CapCut/comments/14bm059/copy_and_paste_edit_settings_from_one_clip_to/",
+        "https://www.reddit.com/r/CapCut/comments/1h7elg4/"
+      ]
+    },
+    {
+      "id": "keyframe-easing",
+      "status": "implemented",
+      "priority": 1,
+      "scope": "Ease in, ease out and ease in/out with preview/export agreement",
+      "sources": [
+        "https://www.reddit.com/r/CapCut/comments/1dbe4k5/"
+      ]
+    },
+    {
+      "id": "colour-controls",
+      "status": "implemented",
+      "priority": 1,
+      "scope": "Brightness, contrast, saturation and reset using the existing Kino colour pipeline",
+      "sources": [
+        "https://www.reddit.com/r/VideoEditing/comments/svf1m9/"
+      ]
+    },
+    {
+      "id": "markers-and-labels",
+      "status": "implemented",
+      "priority": 1,
+      "scope": "Named timeline bookmarks with snapping and editable clip display names",
+      "sources": [
+        "https://www.reddit.com/r/CapCut/comments/19awmpv/shortcut_to_add_markers/",
+        "https://www.reddit.com/r/CapCut/comments/1dipns0/renaming_clip_titles/"
+      ]
+    },
+    {
+      "id": "audio-ducking",
+      "status": "backlog",
+      "priority": 2,
+      "scope": "Lower music under speech, with the same envelope in playback and export",
+      "sources": [
+        "https://www.reddit.com/r/VideoEditors/comments/1xxjf5k/i_made_a_free_tool_to_help_music_and_voiceovers/"
+      ]
+    },
+    {
+      "id": "speed-ramps",
+      "status": "backlog",
+      "priority": 2,
+      "scope": "Variable playback speed with source-time mapping and audio synchronization",
+      "sources": [
+        "https://www.reddit.com/r/CapCut/comments/1lgg09m/cant_add_velocity_effect_on_desktop/"
+      ]
+    },
+    {
+      "id": "masks-chroma-key",
+      "status": "backlog",
+      "priority": 3,
+      "scope": "Feathered masks and chroma key in the shared compositor",
+      "sources": [
+        "https://www.reddit.com/r/CapCut/comments/1f3xy47/"
+      ]
+    },
+    {
+      "id": "voiceover-recording",
+      "status": "backlog",
+      "priority": 3,
+      "scope": "Local microphone capture and recording into an audio track",
+      "sources": []
+    }
+  ],
+  "validation": {
+    "nodeTests": 90,
+    "nativeUiTests": 26,
+    "kinoTests": 21,
+    "nativeBuild": "scriptc: 100% statically compiled, standalone Windows EXE built",
+    "packageCheck": "Installed with isolated app-data and System32-only PATH; native CLI and desktop, local ASR, Unicode caption search/export/presets, actual native MCP, Kino frame/export, uninstall preserving projects",
+    "testConcurrency": 2
+  }
+}

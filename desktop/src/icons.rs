@@ -3,6 +3,9 @@ use rune::{El, color::hex, el};
 // Original 7x7 glyphs, drawn on a two-point grid. No font or raster asset dependency.
 pub fn glyph(name: &str) -> El {
     let rows: [u8; 7] = match name {
+        "marker" => [62, 34, 62, 34, 62, 8, 8],
+        "colour" => [8, 28, 62, 127, 62, 28, 8],
+        "attributes" => [31, 17, 125, 85, 117, 68, 124],
         "start" => [66, 70, 78, 94, 78, 70, 66],
         "previous" => [2, 6, 14, 30, 14, 6, 2],
         "play" => [16, 24, 28, 30, 28, 24, 16],
@@ -51,7 +54,10 @@ pub fn for_key(key: &str) -> Option<&'static str> {
         "undo" | "reject-agent" => "undo",
         "redo" => "redo",
         "split" => "split",
-        "add-caption" => "caption",
+        "add-caption" | "captions-browser" | "open-captions-browser" => "caption",
+        "open-markers" | "add-marker" => "marker",
+        "colour-controls" => "colour",
+        "copy-attributes" | "paste-attributes" => "attributes",
         "accept-agent" | "caption-save" => "check",
         "snap" => "snap",
         "timeline-fit" => "fit",

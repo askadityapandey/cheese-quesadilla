@@ -1,4 +1,6 @@
-import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, statSync } from 'node:fs';
+import {captionDocument,findCaptions} from './captions.ts';
+import type {CaptionFormat} from './captions.ts';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, statSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve, basename, relative } from 'node:path';
 import { createHash } from 'node:crypto';
 import { createProject, validateProject, projectDuration, duration } from './schema.ts';
@@ -75,7 +77,15 @@ export class Session {
     for(const segment of segments){while(ids.has(`cap_auto_${next}`))next++;const id=`cap_auto_${next++}`;ids.add(id);const startMs=clip.timelineStartMs+Math.max(0,Math.min(duration(clip),segment.startMs)),endMs=clip.timelineStartMs+Math.max(0,Math.min(duration(clip),segment.endMs));if(endMs>startMs)captions.push({...segment,id,startMs,endMs});}
     if(captions.length)this.edit({type:'ADD_CAPTIONS',captions,origin});return captions.length;
   }
+  searchCaptions(query=''){return findCaptions(this.project,query);}
+  exportCaptions(output:string,format:CaptionFormat,overwrite=false):string{
+    const path=resolve(output),target=existsSync(path)?realpathSync(path):path;
+    for(const source of [this.path,...this.project.assets.map(a=>resolve(dirname(this.path),a.path))]){
+      const canonical=existsSync(source)?realpathSync(source):source;if(canonical.toLowerCase()===target.toLowerCase())throw new Error('Caption export cannot overwrite a project or source asset');
+    }
+    const text=captionDocument(this.project,format);mkdirSync(dirname(path),{recursive:true});writeFileSync(path,text,{flag:overwrite?'w':'wx'});return path;
+  }
   snapshot(): object {
-    return { version: 1, name: this.project.name, engine: this.engine.name || 'custom', settings: this.project.settings, playheadMs: this.playheadMs, selectedClipId: this.selectedClipId, selectedTrackId: this.selectedTrackId, durationMs: projectDuration(this.project), assets: this.project.assets, tracks: this.project.tracks, clips: this.project.clips.map(c => ({ ...c, durationMs: duration(c) })), captions: this.project.captions, lastAgentBatch: this.history.lastAgentBatch, hasAgentBatch:this.history.agentBaseline!==null, silences: this.silences, status: this.status, warnings: this.project.assets.filter(a => !existsSync(resolve(dirname(this.path), a.path))).map(a => `Missing asset: ${a.path}`) };
+    return { version: 1, name: this.project.name, engine: this.engine.name || 'custom', settings: this.project.settings, playheadMs: this.playheadMs, selectedClipId: this.selectedClipId, selectedTrackId: this.selectedTrackId, durationMs: projectDuration(this.project), assets: this.project.assets, tracks: this.project.tracks, clips: this.project.clips.map(c => ({ ...c, durationMs: duration(c) })), captions: this.project.captions, markers:this.project.markers||[], lastAgentBatch: this.history.lastAgentBatch, hasAgentBatch:this.history.agentBaseline!==null, silences: this.silences, status: this.status, warnings: this.project.assets.filter(a => !existsSync(resolve(dirname(this.path), a.path))).map(a => `Missing asset: ${a.path}`) };
   }
 }

@@ -117,6 +117,13 @@ struct State {
     project_fps: String,
     caption_font: TextEdit,
     caption_width: TextEdit,
+    caption_query: TextEdit,
+    preset_name: TextEdit,
+    marker_name: TextEdit,
+    marker_time: TextEdit,
+    marker_id: String,
+    clip_label: TextEdit,
+    attribute_groups: Vec<String>,
 
     snap: bool,
     snap_at: Option<f64>,
@@ -170,6 +177,18 @@ impl Default for State {
             project_fps: "30".into(),
             caption_font: TextEdit::new("59"),
             caption_width: TextEdit::new("80"),
+            caption_query: TextEdit::new(""),
+            preset_name: TextEdit::new("My captions"),
+            marker_name: TextEdit::new("Marker"),
+            marker_time: TextEdit::new("0"),
+            marker_id: String::new(),
+            clip_label: TextEdit::new(""),
+            attribute_groups: vec![
+                "transform".into(),
+                "animation".into(),
+                "colour".into(),
+                "audio".into(),
+            ],
             snap: true,
             snap_at: None,
             drag_mode: String::new(),
@@ -258,6 +277,14 @@ impl State {
                     self.error = "Enter a valid text width".into();
                     return;
                 };
+                if !font.is_finite()
+                    || !(8.0..=300.).contains(&font)
+                    || !width.is_finite()
+                    || !(10.0..=100.).contains(&width)
+                {
+                    self.error = "Use font size 8–300 and width 10–100%".into();
+                    return;
+                }
                 let mut props = json!({"fontSize":font,"maxWidth":width/100.,"startMs":a,"endMs":b,"text":self.caption.text,"style":self.caption_style,"position":self.caption_position});
                 if self.caption_reset_position {
                     let r = layers::text_rect(&props, &self.timeline()["settings"]);
@@ -761,7 +788,13 @@ fn library(s: &State) -> El {
             .child(label(name(a["path"].as_str().unwrap_or("Media"))))
             .child(muted(format!(
                 "{} / {}",
-                if audio { "AUDIO" } else { "VIDEO" },
+                if audio {
+                    "AUDIO"
+                } else if a["kind"] == "image" {
+                    "IMAGE"
+                } else {
+                    "VIDEO"
+                },
                 clock(num(&a["durationMs"]))
             )));
         let missing = arr(&s.data["missingAssets"]).iter().any(|m| m["id"] == id);
@@ -790,10 +823,11 @@ fn library(s: &State) -> El {
                     s.project_aspect = "auto".into();
                     s.project_fps = "30".into();
                     s.modal = "new-project".into();
-                }))
+                }).px(8.))
                 .child(button("recent-projects", "Recent", |s, _| {
                     s.modal = "recent".into()
-                })),
+                }).px(8.))
+                .child(button("captions-browser","Captions",|s,_|s.modal="captions-browser".into()).px(8.)),
         )
         .child(muted(format!(
             "{} assets · drag or click",
@@ -1314,12 +1348,18 @@ fn inspector(s: &State) -> El {
         let move_id = id.clone();
         let trim_in = id.clone();
         let trim_out = id.clone();
-        let title = arr(&s.timeline()["assets"])
-            .iter()
-            .find(|a| a["id"] == c["assetId"])
-            .map(|a| name(a["path"].as_str().unwrap_or("Clip")))
-            .unwrap_or_else(|| "Clip".into());
-        content=content.child(label(title)).child(muted(format!("{} — {}",clock(num(&c["timelineStartMs"])),clock(num(&c["timelineStartMs"])+num(&c["durationMs"])))))
+        let title = if let Some(label) = c["label"].as_str().filter(|v| !v.is_empty()) {
+            label.to_string()
+        } else {
+            arr(&s.timeline()["assets"])
+                .iter()
+                .find(|a| a["id"] == c["assetId"])
+                .map(|a| name(a["path"].as_str().unwrap_or("Clip")))
+                .unwrap_or_else(|| "Clip".into())
+        };
+        content=content.child(label(title)).child(row().gap(6.).child(button("rename-clip","Name",|s,_|{if let Some(c)=s.selected(){s.clip_label=TextEdit::new(string(&c["label"]));s.modal="rename-clip".into();}}).px(8.).help("Rename clip"))
+.child(button("colour-controls","Colour",|s,_|s.modal="colour-controls".into()).px(8.))
+.child(button("motion-controls","Keyframes",|s,_|s.modal="motion-controls".into()).px(8.))).child(muted(format!("{} — {}",clock(num(&c["timelineStartMs"])),clock(num(&c["timelineStartMs"])+num(&c["durationMs"])))))
  .child(property("speed","Speed",num(&c["speed"]),0.25,0.25,4.,"speed")).child(volume_slider(s,&c))
  .child(button("normalize",if c["normalizeLufs"]==true{"✓ Loudness normalized"}else{"Normalize loudness"},|s,_|{if let Some(c)=s.selected(){s.props(json!({"normalizeLufs":c["normalizeLufs"]!=true}));}}))
  .child(row().gap(6.).child(button("zoom-out","Zoom −",|s,_|{if let Some(c)=s.selected(){let mut z=c["zoom"].clone();z["scale"]=json!((num(&z["scale"])-0.1).max(1.));z["targetScale"]=z["scale"].clone();s.props(json!({"zoom":z}));}})).child(button("zoom-in","Zoom +",|s,_|{if let Some(c)=s.selected(){let mut z=c["zoom"].clone();z["scale"]=json!((num(&z["scale"])+0.1).min(8.));z["targetScale"]=z["scale"].clone();s.props(json!({"zoom":z}));}})))
@@ -1494,6 +1534,11 @@ fn snap_time(s: &State, id: &str, wanted: f64, length: f64) -> (f64, Option<f64>
     let mut distance = 8. * 20. / s.zoom as f64;
     if s.snap {
         let mut edges = vec![0., num(&s.timeline()["playheadMs"])];
+        edges.extend(
+            arr(&s.timeline()["markers"])
+                .iter()
+                .map(|m| num(&m["timeMs"])),
+        );
         for c in arr(&s.timeline()["clips"]) {
             if c["id"] != id
                 && !(s.selection.contains(&id.to_string())
@@ -1805,7 +1850,11 @@ fn scrub(s: &mut State, d: &mut Drag) {
 fn timeline(s: &State) -> El {
     let t = s.timeline();
     let scale = s.zoom / 20.;
-    let span = (num(&t["durationMs"]) + 4000.).max(16000.);
+    let last_marker = arr(&t["markers"])
+        .iter()
+        .map(|m| num(&m["timeMs"]))
+        .fold(0., f64::max);
+    let span = (num(&t["durationMs"]).max(last_marker) + 4000.).max(16000.);
     let width = (span as f32 * scale).max(900.);
     let mut lanes = col().w(width).gap(2.);
     let mut ruler = el()
@@ -1824,6 +1873,20 @@ fn timeline(s: &State) -> El {
     };
     for ms in (0..span as usize).step_by(tick) {
         ruler = ruler.child(muted(clock(ms as f64)).absolute(ms as f32 * scale, 4.));
+    }
+    for m in arr(&t["markers"]) {
+        let at = num(&m["timeMs"]);
+        let title = string(&m["label"]);
+        ruler = ruler.child(
+            button(format!("marker-{}", string(&m["id"])), "", move |s, _| {
+                s.send(json!({"action":"seek","timeMs":at}))
+            })
+            .help(title)
+            .absolute(at as f32 * scale - 5., 15.)
+            .size(10., 12.)
+            .px(0.)
+            .child(icons::glyph("marker")),
+        );
     }
     lanes = lanes.child(ruler);
     for (index, track) in arr(&t["tracks"]).iter().enumerate() {
@@ -1870,10 +1933,14 @@ fn timeline(s: &State) -> El {
             let asset = arr(&t["assets"])
                 .into_iter()
                 .find(|a| a["id"] == c["assetId"]);
-            let title = asset
-                .as_ref()
-                .map(|a| name(a["path"].as_str().unwrap_or("Clip")))
-                .unwrap_or(id.clone());
+            let title = if let Some(label) = c["label"].as_str().filter(|v| !v.is_empty()) {
+                label.to_string()
+            } else {
+                asset
+                    .as_ref()
+                    .map(|a| name(a["path"].as_str().unwrap_or("Clip")))
+                    .unwrap_or(id.clone())
+            };
             let body = id.clone();
             let press = id.clone();
             let left = id.clone();
@@ -2176,6 +2243,115 @@ fn timeline(s: &State) -> El {
             ),
         )
 }
+
+fn add_marker(s: &mut State) {
+    let t = s.timeline();
+    let mut n = 1;
+    while arr(&t["markers"])
+        .iter()
+        .any(|m| m["id"] == format!("marker_{n}"))
+    {
+        n += 1;
+    }
+    s.edit(json!({"type":"UPSERT_MARKER","marker":{"id":format!("marker_{n}"),"timeMs":t["playheadMs"].as_f64().unwrap_or(0.).round(),"label":format!("Marker {n}")}}));
+}
+fn export_captions(_: &mut State, tx: &mut Tx, format: &'static str) {
+    tx.save_file(FileDialogOptions{title:"Export captions".into(),file_name:Some(format!("captions.{format}")),filters:vec![(format.to_uppercase(),vec![format.into()])],..Default::default()},move|s:&mut State,result,_|match result {Ok(Some(path))=>s.send(json!({"action":"export_captions","path":path.to_string_lossy(),"format":format,"overwrite":true})),Err(e)=>s.error=e.to_string(),_=>{}});
+}
+fn caption_style_values(s: &State) -> Result<Value, String> {
+    let font = s
+        .caption_font
+        .text
+        .parse::<f64>()
+        .map_err(|_| "Enter a font size from 8 to 300".to_string())?;
+    let width = s
+        .caption_width
+        .text
+        .parse::<f64>()
+        .map_err(|_| "Enter a width from 10 to 100 percent".to_string())?;
+    if !font.is_finite()
+        || !(8.0..=300.).contains(&font)
+        || !width.is_finite()
+        || !(10.0..=100.).contains(&width)
+    {
+        return Err("Use font size 8–300 and width 10–100%".into());
+    }
+    let mut props = json!({"style":s.caption_style,"position":s.caption_position,"fontSize":font,"maxWidth":width/100.});
+    if !s.caption_reset_position {
+        if let Some(c) = arr(&s.timeline()["captions"])
+            .iter()
+            .find(|c| c["id"] == s.caption_id)
+        {
+            for name in ["x", "y"] {
+                if c[name].is_number() {
+                    props[name] = c[name].clone();
+                }
+            }
+        }
+    }
+    Ok(props)
+}
+fn grade(s: &State) -> Value {
+    let mut c = s
+        .selected()
+        .map(|c| c["colour"].clone())
+        .unwrap_or(Value::Null);
+    if !c.is_object() {
+        c = json!({"brightness":0.,"contrast":1.,"saturation":1.});
+    }
+    c
+}
+fn colour_row(s: &State, key: &'static str, title: &str, step: f64, min: f64, max: f64) -> El {
+    let value = num(&grade(s)[key]);
+    row()
+        .w_full()
+        .gap(8.)
+        .center_y()
+        .child(label(title).grow(1.))
+        .child(button(format!("colour-{key}-minus"), "-", move |s, _| {
+            let mut g = grade(s);
+            g[key] = json!(((num(&g[key]) - step).max(min) * 100.).round() / 100.);
+            s.props(json!({"colour":g}));
+        }))
+        .child(label(format!("{value:.2}")))
+        .child(button(format!("colour-{key}-plus"), "+", move |s, _| {
+            let mut g = grade(s);
+            g[key] = json!(((num(&g[key]) + step).min(max) * 100.).round() / 100.);
+            s.props(json!({"colour":g}));
+        }))
+}
+fn motion_keys(s: &State) -> Vec<Value> {
+    s.selected()
+        .map(|c| arr(&c["keyframes"]))
+        .unwrap_or_default()
+}
+fn motion_index(s: &State, keys: &[Value]) -> usize {
+    let elapsed = num(&s.timeline()["playheadMs"])
+        - s.selected()
+            .map(|c| num(&c["timelineStartMs"]))
+            .unwrap_or(0.);
+    keys.iter()
+        .rposition(|k| num(&k["timeMs"]) <= elapsed)
+        .unwrap_or(0)
+}
+fn set_easing(s: &mut State, kind: &str) {
+    if let Some(c) = s.selected() {
+        let mut keys = arr(&c["keyframes"]);
+        if keys.is_empty() {
+            let mut a = layers::pose(&c, num(&c["timelineStartMs"]));
+            a["timeMs"] = json!(0);
+            let mut b = a.clone();
+            b["timeMs"] = c["durationMs"].clone();
+            keys = vec![a, b];
+        }
+        let index = motion_index(s, &keys);
+        keys[index]["easing"] = json!(kind);
+        if let Some(o) = keys[index].as_object_mut() {
+            o.remove("easingRange");
+        }
+        s.props(json!({"keyframes":keys}));
+    }
+}
 fn field(key: &str, title: &str, value: &TextEdit, edit: fn(&mut State) -> &mut TextEdit) -> El {
     col().gap(5.).child(muted(title)).child(
         text_input(value, type_::BODY)
@@ -2221,6 +2397,11 @@ fn overlay(s: &State) -> Option<El> {
     } else {
         match s.modal.as_str() {
             "caption" => {
+                panel = panel
+                    .gap(10.)
+                    .padding(20.)
+                    .max_h(580.)
+                    .scroll(Default::default());
                 panel = panel
                     .child(label("CAPTION"))
                     .child(field("caption-text", "Text", &s.caption, |s| {
@@ -2301,6 +2482,309 @@ fn overlay(s: &State) -> Option<El> {
                         s.modal.clear();
                     }));
                 }
+                panel=panel.child(button("style-all-captions","Apply this appearance to all captions",|s,_|match caption_style_values(s){Ok(props)=>s.edit(json!({"type":"STYLE_CAPTIONS","props":props})),Err(e)=>s.error=e}))
+                    .child(field("caption-preset-name","Preset name",&s.preset_name,|s|&mut s.preset_name))
+                    .child(button("save-caption-preset","Save appearance preset",|s,_|match caption_style_values(s){Ok(props)=>s.send(json!({"action":"save_caption_preset","name":s.preset_name.text,"appearance":props})),Err(e)=>s.error=e}));
+            }
+
+            "captions-browser" => {
+                panel = panel
+                    .w(700.)
+                    .padding(16.)
+                    .gap(10.)
+                    .max_h(580.)
+                    .scroll(Default::default())
+                    .child(label("CAPTIONS / SEARCH & EXPORT"))
+                    .child(field(
+                        "caption-search",
+                        "Search words or a phrase",
+                        &s.caption_query,
+                        |s| &mut s.caption_query,
+                    ));
+                let query = s.caption_query.text.trim().to_lowercase();
+                let mut captions = arr(&s.timeline()["captions"])
+                    .into_iter()
+                    .filter(|c| {
+                        query.is_empty() || string(&c["text"]).to_lowercase().contains(&query)
+                    })
+                    .collect::<Vec<_>>();
+                captions.sort_by(|a, b| num(&a["startMs"]).total_cmp(&num(&b["startMs"])));
+                panel = panel.child(muted(format!(
+                    "{} matches · click to jump; exports include all captions",
+                    captions.len()
+                )));
+                let mut results = col().gap(5.).w_full();
+                for c in captions.iter().take(80) {
+                    let at = num(&c["startMs"]);
+                    let id = string(&c["id"]);
+                    let edit = c.clone();
+                    let preview = string(&c["text"]).chars().take(66).collect::<String>();
+                    results = results.child(
+                        row()
+                            .gap(6.)
+                            .child(
+                                button(
+                                    format!("caption-jump-{id}"),
+                                    format!("{}  {preview}", clock(at)),
+                                    move |s, _| {
+                                        s.selected_caption = id.clone();
+                                        s.send(json!({"action":"select","clipId":""}));
+                                        s.send(json!({"action":"seek","timeMs":at}));
+                                        s.modal.clear();
+                                    },
+                                )
+                                .grow(1.)
+                                .min_w(0.),
+                            )
+                            .child(button(
+                                format!("caption-edit-{}", string(&c["id"])),
+                                "Edit",
+                                move |s, _| {
+                                    s.send(json!({"action":"seek","timeMs":at}));
+                                    s.caption_open(Some(&edit));
+                                },
+                            )),
+                    );
+                }
+                if captions.is_empty() {
+                    results = results.child(muted(
+                        "No matching captions. Generate captions or add text first.",
+                    ));
+                }
+                if captions.len() > 80 {
+                    results =
+                        results.child(muted("Showing 80 matches. Refine your search for more."));
+                }
+                panel = panel.child(
+                    el().h(220.)
+                        .w_full()
+                        .scroll(Default::default())
+                        .child(results),
+                );
+                let presets = arr(&s.data["captionPresets"]);
+                if !presets.is_empty() {
+                    panel = panel.child(label("SAVED APPEARANCES"));
+                    for preset in presets {
+                        let name = string(&preset["name"]);
+                        let title = name.clone();
+                        panel = panel.child(button(
+                            format!("preset-{name}"),
+                            format!("Apply {title} to all captions"),
+                            move |s, _| {
+                                s.send(json!({"action":"apply_caption_preset","name":name}))
+                            },
+                        ));
+                    }
+                }
+                panel = panel.child(
+                    row()
+                        .gap(8.)
+                        .child(
+                            button("export-srt", "Export SRT", |s, tx| {
+                                export_captions(s, tx, "srt")
+                            })
+                            .disabled(arr(&s.timeline()["captions"]).is_empty()),
+                        )
+                        .child(
+                            button("export-vtt", "VTT", |s, tx| export_captions(s, tx, "vtt"))
+                                .disabled(arr(&s.timeline()["captions"]).is_empty()),
+                        )
+                        .child(
+                            button("export-transcript", "Text", |s, tx| {
+                                export_captions(s, tx, "txt")
+                            })
+                            .disabled(arr(&s.timeline()["captions"]).is_empty()),
+                        )
+                        .child(button("close-caption-browser", "Close", |s, _| {
+                            s.modal.clear()
+                        })),
+                );
+            }
+            "paste-attributes" => {
+                panel = panel.child(label("PASTE ATTRIBUTES")).child(muted(
+                    "Apply to selected clips. Animation stretches to fit each clip.",
+                ));
+                for (key, title) in [
+                    ("transform", "Position, size, crop and zoom"),
+                    ("animation", "Transform keyframes and easing"),
+                    ("colour", "Brightness, contrast and saturation"),
+                    ("audio", "Volume, normalization and audio fades"),
+                ] {
+                    panel = panel.child(button(
+                        format!("attribute-{key}"),
+                        format!(
+                            "{} {title}",
+                            if s.attribute_groups.contains(&key.to_string()) {
+                                "[x]"
+                            } else {
+                                "[ ]"
+                            }
+                        ),
+                        move |s, _| {
+                            if s.attribute_groups.contains(&key.to_string()) {
+                                s.attribute_groups.retain(|v| v != key);
+                            } else {
+                                s.attribute_groups.push(key.into());
+                            }
+                        },
+                    ));
+                }
+                if s.data["hasAttributes"] != true {
+                    panel = panel.child(muted("Select a source clip and Copy attributes first."));
+                }
+                panel=panel.child(row().gap(8.).child(button("cancel","Cancel",|s,_|s.modal.clear())).child(primary("apply-attributes","Apply to selection",|s,_|{s.send(json!({"action":"paste_attributes","clipIds":chosen_ids(s),"groups":s.attribute_groups}));s.modal.clear();}).disabled(s.data["hasAttributes"]!=true||s.attribute_groups.is_empty()||chosen_ids(s).is_empty())));
+            }
+            "colour-controls" => {
+                panel=panel.child(label("COLOUR" )).child(muted("Adjust the selected clip. Changes appear in preview and export."))
+                    .child(colour_row(s,"brightness","Brightness",0.05,-1.,1.)).child(colour_row(s,"contrast","Contrast",0.1,0.,3.)).child(colour_row(s,"saturation","Saturation",0.1,0.,3.))
+                    .child(row().gap(8.).child(button("reset-colour","Reset colour",|s,_|s.props(json!({"colour":{"brightness":0.,"contrast":1.,"saturation":1.}})))).child(button("cancel","Done",|s,_|s.modal.clear())));
+            }
+            "motion-controls" => {
+                let keys = motion_keys(s);
+                let index = motion_index(s, &keys);
+                let current = keys.get(index);
+                let kind = current
+                    .and_then(|k| k["easing"].as_str())
+                    .unwrap_or("linear");
+                panel = panel.child(label("KEYFRAMES")).child(muted(format!(
+                    "{} keyframes · easing applies after the current keyframe",
+                    keys.len()
+                )));
+                if let Some(key) = current {
+                    panel = panel.child(muted(format!(
+                        "Current: {} relative to clip",
+                        clock(num(&key["timeMs"]))
+                    )));
+                }
+                for (key, title) in [
+                    ("linear", "Linear"),
+                    ("ease-in", "Ease in"),
+                    ("ease-out", "Ease out"),
+                    ("ease-in-out", "Ease in / out"),
+                ] {
+                    panel = panel.child(button(
+                        format!("easing-{key}"),
+                        format!("{} {title}", if kind == key { "[x]" } else { "[ ]" }),
+                        move |s, _| set_easing(s, key),
+                    ));
+                }
+                panel = panel.child(
+                    row()
+                        .gap(8.)
+                        .child(button("previous-keyframe", "Previous", |s, _| {
+                            if let Some(c) = s.selected() {
+                                let at =
+                                    num(&s.timeline()["playheadMs"]) - num(&c["timelineStartMs"]);
+                                let key = arr(&c["keyframes"])
+                                    .into_iter()
+                                    .rev()
+                                    .find(|k| num(&k["timeMs"]) < at);
+                                let time = num(&c["timelineStartMs"])
+                                    + key.map(|k| num(&k["timeMs"])).unwrap_or(0.);
+                                s.send(json!({"action":"seek","timeMs":time}));
+                            }
+                        }))
+                        .child(button("next-keyframe", "Next", |s, _| {
+                            if let Some(c) = s.selected() {
+                                let at =
+                                    num(&s.timeline()["playheadMs"]) - num(&c["timelineStartMs"]);
+                                let key = arr(&c["keyframes"])
+                                    .into_iter()
+                                    .find(|k| num(&k["timeMs"]) > at);
+                                let time = num(&c["timelineStartMs"])
+                                    + key
+                                        .map(|k| num(&k["timeMs"]))
+                                        .unwrap_or(num(&c["durationMs"]));
+                                s.send(json!({"action":"seek","timeMs":time}));
+                            }
+                        })),
+                );
+                panel = panel.child(
+                    row()
+                        .gap(8.)
+                        .child(
+                            button("delete-keyframe", "Delete current keyframe", |s, _| {
+                                let mut keys = motion_keys(s);
+                                if !keys.is_empty() {
+                                    let i = motion_index(s, &keys);
+                                    keys.remove(i);
+                                    s.props(json!({"keyframes":keys}));
+                                }
+                            })
+                            .disabled(keys.is_empty()),
+                        )
+                        .child(button("cancel", "Done", |s, _| s.modal.clear())),
+                );
+            }
+            "rename-clip" => {
+                panel = panel
+                    .child(label("CLIP LABEL"))
+                    .child(field(
+                        "clip-label",
+                        "Display name (source file stays unchanged)",
+                        &s.clip_label,
+                        |s| &mut s.clip_label,
+                    ))
+                    .child(
+                        row()
+                            .gap(8.)
+                            .child(button("cancel", "Cancel", |s, _| s.modal.clear()))
+                            .child(primary("save-clip-label", "Save label", |s, _| {
+                                if s.clip_label.text.len() > 120 {
+                                    s.error = "Keep labels within 120 characters".into();
+                                    return;
+                                }
+                                s.props(json!({"label":s.clip_label.text.trim()}));
+                                s.modal.clear();
+                            })),
+                    );
+            }
+            "markers" => {
+                panel = panel
+                    .gap(10.)
+                    .max_h(560.)
+                    .scroll(Default::default())
+                    .child(label("TIMELINE MARKERS"))
+                    .child(muted(
+                        "Press M to mark the playhead. Markers also attract snapping.",
+                    ))
+                    .child(button("add-marker", "Add marker here / M", |s, _| {
+                        add_marker(s)
+                    }));
+                for m in arr(&s.timeline()["markers"]) {
+                    let at = num(&m["timeMs"]);
+                    let edit = m.clone();
+                    let id = string(&m["id"]);
+                    panel = panel.child(
+                        row()
+                            .gap(6.)
+                            .child(
+                                button(
+                                    format!("jump-marker-{id}"),
+                                    format!("{} {}", clock(at), string(&m["label"])),
+                                    move |s, _| s.send(json!({"action":"seek","timeMs":at})),
+                                )
+                                .grow(1.)
+                                .min_w(0.),
+                            )
+                            .child(button(format!("edit-marker-{id}"), "Edit", move |s, _| {
+                                s.marker_id = string(&edit["id"]);
+                                s.marker_name = TextEdit::new(string(&edit["label"]));
+                                s.marker_time =
+                                    TextEdit::new(format!("{:.3}", num(&edit["timeMs"]) / 1000.));
+                                s.modal = "edit-marker".into();
+                            }))
+                            .child(button(
+                                format!("delete-marker-{id}"),
+                                "Delete",
+                                move |s, _| s.edit(json!({"type":"DELETE_MARKER","id":id})),
+                            )),
+                    );
+                }
+                panel = panel.child(button("cancel", "Close", |s, _| s.modal.clear()));
+            }
+            "edit-marker" => {
+                panel=panel.child(label("EDIT MARKER" )).child(field("marker-label","Label",&s.marker_name,|s|&mut s.marker_name)).child(field("marker-time","Time (seconds or mm:ss)",&s.marker_time,|s|&mut s.marker_time)).child(row().gap(8.).child(button("cancel","Cancel",|s,_|s.modal="markers".into())).child(primary("save-marker","Save",|s,_|{if let Some(at)=parse_time(&s.marker_time.text){if !s.marker_name.text.trim().is_empty()&&s.marker_name.text.len()<=120{s.edit(json!({"type":"UPSERT_MARKER","marker":{"id":s.marker_id,"timeMs":at,"label":s.marker_name.text.trim()}}));s.modal="markers".into();return;}}s.error="Use a label and valid marker time".into();})));
             }
             "auto-captions" => {
                 panel=panel.child(label("AUTOMATIC CAPTIONS"))
@@ -2343,7 +2827,12 @@ fn overlay(s: &State) -> Option<El> {
             }
             "edit-menu" => {
                 panel = panel
+                    .gap(8.).max_h(560.).scroll(Default::default())
                     .child(label("CLIP ACTIONS"))
+                    .child(button("open-captions-browser","Search captions / export subtitles",|s,_|s.modal="captions-browser".into()))
+                    .child(button("open-markers","Markers / M",|s,_|s.modal="markers".into()))
+                    .child(button("copy-attributes","Copy attributes / Ctrl+Shift+C",|s,_|{s.send(json!({"action":"copy_attributes","clipId":s.timeline()["selectedClipId"]}));s.modal.clear();}))
+                    .child(button("paste-attributes","Paste attributes / Ctrl+Shift+V",|s,_|s.modal="paste-attributes".into()))
                     .child(button("copy-clips", "Copy / Ctrl+C", |s, _| {
                         s.send(json!({"action":"copy","clipIds":chosen_ids(s)}));
                         s.modal.clear();
@@ -2590,6 +3079,14 @@ fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
+    if k.is_command('c') && k.mods.shift {
+        s.send(json!({"action":"copy_attributes","clipId":s.timeline()["selectedClipId"]}));
+        return true;
+    }
+    if k.is_command('v') && k.mods.shift {
+        s.modal = "paste-attributes".into();
+        return true;
+    }
     if k.is_command('c') {
         s.send(json!({"action":"copy","clipIds":chosen_ids(s)}));
         return true;
@@ -2616,6 +3113,10 @@ fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
         s.modal = "new-project".into();
         return true;
     }
+    if k.is_command('f') {
+        s.modal = "captions-browser".into();
+        return true;
+    }
     if k.is_command('s') {
         save(s, tx);
         return true;
@@ -2635,6 +3136,7 @@ fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
     match &k.key {
         Key::Text(t) if t == " " => s.send(json!({"action":"play"})),
         Key::Text(t) if t == "s" => s.split(),
+        Key::Text(t) if t == "m" => add_marker(s),
         Key::Text(t) if t == "n" => s.snap = !s.snap,
         Key::Text(t) if t == "+" || t == "=" => s.zoom = (s.zoom * 1.4).min(10.),
         Key::Text(t) if t == "-" => s.zoom = (s.zoom / 1.4).max(0.1),
@@ -2873,6 +3375,18 @@ mod tests {
             },
         );
         rt.frame(0.);
+        for key in ["colour-controls", "motion-controls", "rename-clip"] {
+            let (r, _) = rt.presented(key).unwrap();
+            assert!(
+                r[0] >= 948. && r[0] + r[2] <= 1200. && r[1] + r[3] <= 314.,
+                "Primary inspector control hidden: {key} {r:?}"
+            );
+        }
+        let (browser, _) = rt.presented("captions-browser").unwrap();
+        assert!(
+            browser[0] >= 0. && browser[0] + browser[2] <= 224.,
+            "Caption browser control exceeds library: {browser:?}"
+        );
         let (media, _) = rt.presented("media-scroll").unwrap();
         assert!(
             media[3] >= 68.,
@@ -3011,6 +3525,111 @@ mod tests {
         click(&mut rt, "generate-captions");
         assert_eq!(rt.state.sent.last().unwrap()["args"]["language"], "hi");
         assert_eq!(rt.state.sent.last().unwrap()["action"], "auto_caption");
+    }
+
+    #[test]
+    fn caption_browser_search_seeks_to_the_matched_caption() {
+        let mut rt = runtime();
+        click(&mut rt, "captions-browser");
+        rt.state.caption_query = TextEdit::new("PERSPECTIVE");
+        rt.invalidate();
+        rt.frame(0.);
+        click(&mut rt, "caption-jump-cap_1");
+        assert_eq!(rt.state.sent.last().unwrap()["timeMs"], 1000.);
+        assert_eq!(rt.state.selected_caption, "cap_1");
+        assert!(rt.state.modal.is_empty());
+    }
+    #[test]
+    fn selective_paste_uses_the_selected_groups_and_clips() {
+        let mut rt = runtime();
+        rt.state.data["hasAttributes"] = json!(true);
+        rt.state.modal = "paste-attributes".into();
+        rt.invalidate();
+        rt.frame(0.);
+        click(&mut rt, "attribute-audio");
+        click(&mut rt, "apply-attributes");
+        let m = rt.state.sent.last().unwrap();
+        assert_eq!(m["action"], "paste_attributes");
+        assert!(!m["groups"].as_array().unwrap().contains(&json!("audio")));
+        assert!(m["clipIds"].as_array().unwrap().contains(&json!("clip_1")));
+    }
+    #[test]
+    fn colour_controls_reset_and_adjust_shared_clip_properties() {
+        let mut rt = runtime();
+        rt.state.modal = "colour-controls".into();
+        rt.invalidate();
+        rt.frame(0.);
+        click(&mut rt, "colour-brightness-plus");
+        assert_eq!(
+            rt.state.sent.last().unwrap()["command"]["props"]["colour"]["brightness"],
+            0.05
+        );
+        click(&mut rt, "reset-colour");
+        assert_eq!(
+            rt.state.sent.last().unwrap()["command"]["props"]["colour"]["saturation"],
+            1.
+        );
+    }
+    #[test]
+    fn keyframe_easing_uses_the_same_curve_in_hit_testing_and_commands() {
+        let mut rt = runtime();
+        let mut first = layers::pose(&rt.state.timeline()["clips"][0], 0.);
+        first["x"] = json!(0.2);
+        first["timeMs"] = json!(0);
+        first["easing"] = json!("ease-in");
+        let mut last = first.clone();
+        last["x"] = json!(0.8);
+        last["timeMs"] = json!(7000);
+        rt.state.data["timeline"]["clips"][0]["keyframes"] = json!([first, last]);
+        let p = layers::pose(&rt.state.timeline()["clips"][0], 1750.);
+        assert!((num(&p["x"]) - 0.2375).abs() < 1e-8);
+        rt.state.modal = "motion-controls".into();
+        rt.invalidate();
+        rt.frame(0.);
+        click(&mut rt, "easing-ease-out");
+        assert_eq!(
+            rt.state.sent.last().unwrap()["command"]["props"]["keyframes"][0]["easing"],
+            "ease-out"
+        );
+    }
+    #[test]
+    fn timeline_markers_snap_seek_and_new_markers_capture_the_playhead() {
+        let mut rt = runtime();
+        rt.state.modal = "markers".into();
+        rt.invalidate();
+        rt.frame(0.);
+        click(&mut rt, "add-marker");
+        let m = rt.state.sent.last().unwrap();
+        assert_eq!(m["command"]["type"], "UPSERT_MARKER");
+        assert_eq!(m["command"]["marker"]["timeMs"], 2400.);
+        rt.state.data["timeline"]["markers"] = json!([{"id":"beat","timeMs":1500,"label":"Beat"}]);
+        rt.state.modal.clear();
+        rt.invalidate();
+        rt.frame(0.);
+        assert_eq!(snap_time(&rt.state, "none", 1520., 0.).0, 1500.);
+        click(&mut rt, "marker-beat");
+        assert_eq!(rt.state.sent.last().unwrap()["timeMs"], 1500.);
+    }
+    #[test]
+    fn bulk_caption_appearance_and_clip_label_controls_preserve_content() {
+        let mut rt = runtime();
+        let cap = rt.state.timeline()["captions"][0].clone();
+        rt.state.caption_open(Some(&cap));
+        rt.state.caption_font = TextEdit::new("72");
+        let props = caption_style_values(&rt.state).unwrap();
+        assert_eq!(props["fontSize"], 72.);
+        assert!(props["text"].is_null());
+        assert!(props["startMs"].is_null());
+        rt.state.modal = "rename-clip".into();
+        rt.state.clip_label = TextEdit::new("Opening shot");
+        rt.invalidate();
+        rt.frame(0.);
+        click(&mut rt, "save-clip-label");
+        assert_eq!(
+            rt.state.sent.last().unwrap()["command"]["props"]["label"],
+            "Opening shot"
+        );
+        assert_eq!(rt.state.timeline()["assets"][0]["path"], "morning-walk.mp4");
     }
     #[test]
     fn caption_times_accept_seconds_and_timecodes() {
