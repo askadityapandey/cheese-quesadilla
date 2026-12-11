@@ -74,9 +74,11 @@ impl TextRenderer {
         let mut pix = tiny_skia::Pixmap::new(width, height)
             .ok_or_else(|| anyhow::anyhow!("Invalid caption surface size"))?;
         for c in captions {
-            let size = (height as f32 * (c.caption.font_size.unwrap_or(59.4)/1080.) as f32).max(9.0);
+            let opacity=c.motion.opacity as f32;if opacity<=0.0001 {continue;}
+            let scale=c.motion.scale as f32;
+            let size = (height as f32 * (c.caption.font_size.unwrap_or(59.4)/1080.) as f32*scale).max(if (scale-1.).abs()<0.0001{9.0}else{1.0});
             let line = size * 1.3;
-            let safe = width as f32 * c.caption.max_width.unwrap_or(0.8) as f32;
+            let safe = width as f32 * c.caption.max_width.unwrap_or(0.8) as f32*scale;
             let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(size, line));
             buffer.set_size(Some(safe), None);
             let attrs = Attrs::new().family(Family::SansSerif).weight(Weight::BOLD);
@@ -114,13 +116,10 @@ impl TextRenderer {
             buffer.shape_until_scroll(&mut self.fonts, false);
             let lines = buffer.layout_runs().count().max(1);
             let text_h = lines as f32 * line;
-            let default_y = match c.caption.position.as_str() {
-                "top" => height as f32 * 0.1,
-                "center" => (height as f32 - text_h) * 0.5,
-                _ => height as f32 * 0.9 - text_h,
-            };
-            let y = c.caption.y.map(|v|height as f32*v as f32-text_h*0.5).unwrap_or(default_y);
-            let center_x=width as f32*c.caption.x.unwrap_or(0.5) as f32;
+            let base_h=text_h/scale.max(0.001);
+            let base_center=match c.caption.position.as_str(){"top"=>height as f32*0.1+base_h*0.5,"center"=>height as f32*0.5,_=>height as f32*0.9-base_h*0.5};
+            let y=c.caption.y.map(|v|height as f32*v as f32).unwrap_or(base_center)+height as f32*c.motion.y as f32-text_h*0.5;
+            let center_x=width as f32*(c.caption.x.unwrap_or(0.5)+c.motion.x) as f32;
             let x=center_x-safe*0.5;
             if c.caption.style == "bold-box" || c.caption.style == "word-highlight" {
                 let maxw = buffer
@@ -133,7 +132,7 @@ impl TextRenderer {
                     y - size * 0.15,
                     maxw + size * 0.7,
                     text_h + size * 0.3,
-                    [8, 8, 12, 230],
+                    [8, 8, 12, (230.*opacity) as u8],
                 );
             }
             if c.caption.style == "minimal" {
@@ -144,7 +143,7 @@ impl TextRenderer {
                     &mut self.swash,
                     x + 1.5,
                     y + 1.5,
-                    Color::rgba(0, 0, 0, 220),
+                    Color::rgba(0, 0, 0, 220),opacity,
                 );
             }
             draw(
@@ -159,7 +158,7 @@ impl TextRenderer {
                     Color::rgba(c[0], c[1], c[2], c[3])
                 } else {
                     Color::rgb(255, 255, 255)
-                },
+                },opacity,
             );
         }
         if let Some((ms, fps)) = hud {
@@ -229,7 +228,7 @@ impl TextRenderer {
                 &mut self.swash,
                 5.0,
                 3.0,
-                Color::rgb(255, 255, 255),
+                Color::rgb(255, 255, 255),1.,
             );
         }
         // tiny-skia stores premultiplied RGBA; wgpu uses straight alpha textures.
@@ -251,11 +250,11 @@ fn draw(
     swash: &mut SwashCache,
     x: f32,
     y: f32,
-    color: Color,
+    color: Color,opacity:f32,
 ) {
     b.draw(fonts, swash, color, |dx, dy, w, h, c| {
         let mut paint = tiny_skia::Paint::default();
-        paint.set_color_rgba8(c.r(), c.g(), c.b(), c.a());
+        paint.set_color_rgba8(c.r(), c.g(), c.b(), (c.a() as f32*opacity) as u8);
         if let Some(r) = tiny_skia::Rect::from_xywh(
             x.round() + dx as f32,
             y.round() + dy as f32,

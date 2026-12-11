@@ -46,3 +46,16 @@ Additional layer support:
   The evaluator remaps the curve interval so SPLICE trims/splits retain the same
   motion instead of restarting ease-in/out on each fragment. Invalid intervals
   are rejected. Clip colour controls map to the existing Kino Style pipeline.
+
+- Procedural entrance/exit animation composes with existing transforms; captions
+  share the same evaluator. Retained offsets preserve split/trim phase.
+- Source-speed curves use analytic integration/inversion for video sampling.
+  SPLICE prepares pitch-preserving variable-rate audio with FFmpeg Rubber Band,
+  runtime tempo commands and smoothing disabled (smoothing produced an extra
+  tail transient in the synthetic cue test). Speech/music use the same prepared
+  files for preview and export. Upstream direct audio planning remains constant
+  speed; variable-rate audio is supplied by the SPLICE adapter.
+- GPU uniforms/shader support rectangle/ellipse masks with feather/invert,
+  chroma-distance keying and dominant-channel spill removal. These fields are
+  validated in Rust and represented in the timeline JSON schema. Cache version
+  includes the compositor effects revision.

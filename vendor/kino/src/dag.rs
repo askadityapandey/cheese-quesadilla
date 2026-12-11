@@ -3,6 +3,7 @@ use serde::Serialize;
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Layer {
+    pub mask:Option<crate::effects::Mask>,pub chroma_key:Option<crate::effects::ChromaKey>,
     pub viewport: Option<crate::schema::Viewport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub svg_markup: Option<String>,
@@ -21,6 +22,7 @@ pub struct Layer {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActiveCaption {
+    pub motion:crate::effects::AnimationPose,
     pub caption: Caption,
     pub active_word: Option<usize>,
 }
@@ -86,17 +88,19 @@ pub fn evaluate(t: &Timeline, ms: u64) -> FramePlan {
             x=lerp(left.x,right.x);y=lerp(left.y,right.y);rotation=lerp(left.rotation,right.rotation);opacity=lerp(left.opacity,right.opacity);
             if let Some(v)=&mut viewport {v.scale=lerp(left.scale,right.scale);for i in 0..4 {v.crop[i]=lerp(left.crop[i],right.crop[i]);}}
         }
-        layers.push(Layer {
+        let animation=crate::effects::animation(c.animation.as_ref(),elapsed,c.duration_ms());x+=animation.x;y+=animation.y;opacity*=animation.opacity;
+        let scale=if let Some(v)=&mut viewport{v.scale*=animation.scale;a.scale.at(p)}else{a.scale.at(p)*animation.scale};
+        layers.push(Layer {mask:c.mask.clone(),chroma_key:c.chroma_key.clone(),
             viewport,
             svg_markup: c.svg_markup.clone(),
             clip_id: c.id.clone(),
             timeline_start_ms:c.timeline_start_ms,
             asset_id: c.asset_id.clone(),
-            source_time_ms: c.source_in_ms + (elapsed as f64 * c.speed).floor() as u64,
+            source_time_ms: c.source_in_ms + crate::effects::source_ms(&c.speed_curve,c.source_out_ms.saturating_sub(c.source_in_ms) as f64,c.speed,elapsed as f64).floor() as u64,
             z_index: track.z_index,
             x,
             y,
-            scale: a.scale.at(p),
+            scale,
             rotation_deg: rotation,
             opacity: opacity * alpha,
             style: c.style.clone(),
@@ -111,7 +115,7 @@ pub fn evaluate(t: &Timeline, ms: u64) -> FramePlan {
         .captions
         .iter()
         .filter(|c| ms >= c.start_ms && ms < c.end_ms)
-        .map(|c| ActiveCaption {
+        .map(|c| ActiveCaption {motion:crate::effects::animation(c.animation.as_ref(),ms-c.start_ms,c.end_ms-c.start_ms),
             caption: c.clone(),
             active_word: c
                 .words

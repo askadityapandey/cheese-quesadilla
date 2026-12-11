@@ -1,7 +1,7 @@
 use crate::{dag, schema::Timeline};
 use serde::Serialize;
 use std::path::PathBuf;
-pub const SHADER_VERSION: &str = "kino-composite-v0.2-splice-layers-v2";
+pub const SHADER_VERSION: &str = "kino-composite-v0.2-splice-effects-v4";
 pub fn default_dir() -> PathBuf {
     std::env::temp_dir().join("kino-cache")
 }

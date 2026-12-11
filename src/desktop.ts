@@ -1,3 +1,4 @@
+import type {AudioDevice} from './media/recording.ts';
 import {captionAppearance} from './captions.ts';
 import type {CaptionFormat,CaptionAppearance} from './captions.ts';
 import {captionPresets,saveCaptionPreset} from './presets.ts';
@@ -16,7 +17,7 @@ import type { Project, Clip } from './schema.ts';
 import { createProject, validateProject } from './schema.ts';
 import {captionModelPath} from './media/transcription.ts';
 import { recentProjects, rememberProject, settingsDir } from './projects.ts';
-interface Request { id: number; action: string; path?: string; timeMs?: number; clipId?: string; clipIds?: string[]; trackId?: string; assetId?: string; command?: Command; args?: ActionArgs; overwrite?: boolean; discard?: boolean; name?: string; format?:CaptionFormat; groups?:string[]; captionId?:string; appearance?:CaptionAppearance; aspect?: string; fps?: number }
+interface Request { id: number; action: string; path?: string; timeMs?: number; clipId?: string; clipIds?: string[]; trackId?: string; assetId?: string; command?: Command; args?: ActionArgs; overwrite?: boolean; discard?: boolean; name?: string; device?:string; seconds?:number; preview?:boolean; format?:CaptionFormat; groups?:string[]; captionId?:string; appearance?:CaptionAppearance; aspect?: string; fps?: number }
 export class DesktopSession implements AgentHost {
   session: Session; playback: Playback; controller: AgentController;
   pending: (() => void) | null = null; pendingLabel = ''; approvalId = 0; drawAgent: ((frame: Frame) => void) | null = null;
@@ -27,6 +28,7 @@ export class DesktopSession implements AgentHost {
   captionProgress=0;
   exportProgress = 0; lastExport: Request | null = null;
   selectedClipIds: string[] = []; clipboard: Clip[] = []; clipboardProject: Project | null = null;
+  audioDevices:AudioDevice[]=[];recording:{at:number;trackId:string;path?:string}|null=null;recordingDraft='';
   attributes:Clip|null=null;
   previewCommand: Command | null = null; previewBase: Project | null = null;
   refresh = () => {};
@@ -43,7 +45,7 @@ export class DesktopSession implements AgentHost {
   }
   redraw = (): void => {
     if (this.closed) return; this.refresh();
-    this.output({ type: 'state',captionPresets:captionPresets(),hasAttributes:!!this.attributes,captionProgress:this.captionProgress,captionModelReady:captionModelPath().length>0, selectedClipIds: this.selectedClipIds.filter(id=>this.session.project.clips.some(c=>c.id===id)), recentProjects: recentProjects(), preparingPreview:this.preparing, preparationStopped:this.preparationStopped, previewError: this.playback.error, recovery: this.recovery.pending ? { savedAt: this.recovery.pending.savedAt } : null, missingAssets: this.session.project.assets.filter(a => !existsSync(resolve(dirname(this.session.path), a.path))).map(a => ({ id: a.id, path: a.path })), exportProgress: this.exportProgress, canRetryExport: !!this.lastExport, timeline: this.session.snapshot(), engine: this.session.engine.name, compositedPreview: !!this.session.engine.compositedPreview, path: this.session.path, dirty: this.session.dirty, playing: this.playback.playing, canUndo: !!this.session.history.past.length, canRedo: !!this.session.history.future.length, jobs: this.controller.jobs, approval: this.pending ? { id: this.approvalId, label: this.pendingLabel } : null });
+    this.output({ type: 'state',audioDevices:this.audioDevices,micActive:this.session.engine.recordingActive(),recording:!!this.recording,captionPresets:captionPresets(),hasAttributes:!!this.attributes,captionProgress:this.captionProgress,captionModelReady:captionModelPath().length>0, selectedClipIds: this.selectedClipIds.filter(id=>this.session.project.clips.some(c=>c.id===id)), recentProjects: recentProjects(), preparingPreview:this.preparing, preparationStopped:this.preparationStopped, previewError: this.playback.error, recovery: this.recovery.pending ? { savedAt: this.recovery.pending.savedAt } : null, missingAssets: this.session.project.assets.filter(a => !existsSync(resolve(dirname(this.session.path), a.path))).map(a => ({ id: a.id, path: a.path })), exportProgress: this.exportProgress, canRetryExport: !!this.lastExport, timeline: this.session.snapshot(), engine: this.session.engine.name, compositedPreview: !!this.session.engine.compositedPreview, path: this.session.path, dirty: this.session.dirty, playing: this.playback.playing, canUndo: !!this.session.history.past.length, canRedo: !!this.session.history.future.length, jobs: this.controller.jobs, approval: this.pending ? { id: this.approvalId, label: this.pendingLabel } : null });
   };
   requestApproval(label: string, action: () => void): void {
     if (this.pending) throw new Error('Another request awaits approval');
@@ -100,6 +102,15 @@ export class DesktopSession implements AgentHost {
         if(!this.clipboard.length)throw new Error('Copy clips first');if(this.clipboardProject?.assets.some(a=>!s.project.assets.some(b=>a.id===b.id)))throw new Error('Clipboard belongs to another project');
         const ids=new Set(s.project.clips.map(c=>c.id));s.edit({type:'PASTE_CLIPS',clips:this.clipboard,timeMs:s.playheadMs,origin:'human'});this.selectedClipIds=s.project.clips.filter(c=>!ids.has(c.id)).map(c=>c.id);if(this.selectedClipIds.length)s.selectedClipId=this.selectedClipIds[0];this.playback.seek(s.playheadMs);
       }
+      else if(action==='audio_devices'){this.audioDevices=await s.engine.audioDevices();if(!this.audioDevices.length)s.status='No microphone found';}
+      else if(action==='start_recording'){
+        if(s.engine.recordingActive())throw new Error('A recording is already active');const track=s.project.tracks.find(t=>t.id===request.trackId);if(!track||track.kind!=='audio'||track.locked)throw new Error('Choose an unlocked audio track');if(request.path&&existsSync(request.path))throw new Error('Choose a new voiceover filename');
+        s.recordingTarget(s.playheadMs,track.id,request.path);this.playback.pause();const recordingProject=s.project;if(request.preview!==false){for(const c of s.project.clips.filter(c=>c.speedRamp?.length||c.ducking))await this.playback.prepareClipAudio(s.project,c.id);}if(s.project!==recordingProject)throw new Error('Timeline changed while preparing recording');s.recordingTarget(s.playheadMs,track.id,request.path);s.engine.startRecording(request.device||'',request.seconds||3600);this.recording={at:s.playheadMs,trackId:track.id,path:request.path};this.recordingDraft='';s.status='Recording microphone';if(request.preview!==false&&!this.playback.playing)this.playback.play();
+      }
+      else if(action==='stop_recording'){
+        this.playback.pause();if(!this.recording){await s.engine.stopRecording();s.status='Finishing recording';}else{this.recordingDraft=this.recordingDraft||await s.engine.stopRecording();await s.addRecording(this.recordingDraft,this.recording.at,this.recording.trackId,request.path||this.recording.path,'human');this.recording=null;this.recordingDraft='';s.status='Voiceover added';this.playback.seek(s.playheadMs);this.prepare();}
+      }
+      else if(action==='cancel_recording'){await s.engine.cancelRecording();this.recording=null;this.recordingDraft='';s.status='Recording cancelled';}
       else if(action==='copy_attributes'){
         const c=s.project.clips.find(c=>c.id===(request.clipId||s.selectedClipId));if(!c)throw new Error('Select a source clip');this.attributes=JSON.parse(JSON.stringify(c));s.status='Attributes copied';
       }
@@ -152,7 +163,7 @@ export class DesktopSession implements AgentHost {
       this.redraw(); this.output({ type: 'response', id: request.id, ok: true });
     } catch (error) { this.session.status = String(error); this.redraw(); this.output({ type: 'response', id: request.id, ok: false, error: String(error) }); }
   }
-  dispose(preserveDraft = true): void { if (!preserveDraft) this.discardDraft = true; if (this.autosave) clearTimeout(this.autosave); this.autosave = null; this.session.engine.cancelPreparation?.();this.session.engine.cancelTranscription?.(); if (preserveDraft) this.checkpoint(); this.playback.dispose(); this.closed = true; }
+  dispose(preserveDraft = true): void { if (!preserveDraft) this.discardDraft = true; if (this.autosave) clearTimeout(this.autosave); this.autosave = null; this.session.engine.cancelPreparation?.();this.session.engine.cancelTranscription?.();this.session.engine.cancelRecording().catch(()=>{}); if (preserveDraft) this.checkpoint(); this.playback.dispose(); this.closed = true; }
 }
 export function runDesktopBackend(path: string): void {
   const desktop = new DesktopSession(path, message => process.stdout.write(JSON.stringify(message) + '\n'));

@@ -30,7 +30,7 @@ export function compileAss(p: Project, width: number, height: number, timestampM
   return header + styles.join('\n') + '\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n' + events.join('\n') + '\n';
 }
 export function compileTimeline(p: Project, assPath: string, options: ExportOptions = {}, timestampMs?: number): RenderPlan {
-  p=exportProject(p,options); validateProject(p); if(p.clips.some(c=>c.transform||c.keyframes?.length))throw new Error('Movable layers and keyframe animation require the Kino render engine'); const total = projectDuration(p); if (total <= 0) throw new Error('Timeline is empty');
+  p=exportProject(p,options); validateProject(p); if(p.clips.some(c=>c.transform||c.keyframes?.length||c.animation||c.speedRamp||c.mask||c.chromaKey||c.ducking)||p.captions.some(c=>c.animation))throw new Error('Movable layers and keyframe animation require the Kino render engine'); const total = projectDuration(p); if (total <= 0) throw new Error('Timeline is empty');
   let width = p.settings.width, height = p.settings.height;
   if (options.aspect && options.aspect !== p.settings.aspect) { const short = Math.min(width, height), long = Math.max(width, height); width = options.aspect === '9:16' ? short : long; height = options.aspect === '9:16' ? long : short; }
   width = Math.floor(width / 2) * 2; height = Math.floor(height / 2) * 2;

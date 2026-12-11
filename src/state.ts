@@ -1,12 +1,17 @@
+import type {SpeedPoint} from './timing.ts';
+import {sourceAt,sourceTimelineMs,sliceSpeedRamp} from './timing.ts';
+import {animationRange} from './animation.ts';
 import type {CaptionAppearance} from './captions.ts';
 import { createClip, duration, endOf, parseSrt, validateProject, transformAt, sliceTransformKeys, retimeTransformKeys } from './schema.ts';
 import type { Asset, Caption, Clip, Project, Span, Track, TimelineMarker } from './schema.ts';
 type BaseCommand =
+  | {type:'SET_SPEED_RAMP';clipId:string;points:SpeedPoint[]}
+  | {type:'CLEAR_EFFECT';clipId:string;effect:string}
   | { type:'UPSERT_MARKER'; marker:TimelineMarker }
   | { type:'DELETE_MARKER';id:string }
   | { type:'STYLE_CAPTIONS';ids?:string[];props:Partial<CaptionAppearance> }
   | { type:'PASTE_ATTRIBUTES';source:Clip;clipIds:string[];groups:string[] }
-  | { type: 'IMPORT_ASSET'; asset: Asset }
+  | { type: 'IMPORT_ASSET'; asset: Asset; autoAdd?:boolean }
   | { type: 'BATCH'; commands: Command[] }
   | { type: 'ADD_TRACK'; track: Track }
   | { type: 'UPDATE_PROJECT'; name?: string; settings?: Partial<Project['settings']> }
@@ -23,7 +28,7 @@ type BaseCommand =
   | { type: 'DELETE_CLIP'; clipId: string }
   | { type: 'TRIM_IN' | 'TRIM_OUT'; clipId: string; timeMs?: number; deltaMs?: number; sourceMs?: number }
   | { type: 'MOVE_CLIP'; clipId: string; trackId?: string; timeMs: number; snapMs?: number }
-  | { type: 'UPDATE_CLIP_PROPS'; clipId: string; props: Partial<Pick<Clip, 'speed' | 'volume' | 'normalizeLufs' | 'zoom' | 'overlay' | 'transitionIn' | 'fadeOutMs' | 'fit' | 'transform' | 'keyframes' | 'audioFadeInMs' | 'audioFadeOutMs' | 'audioDetached' | 'colour' | 'label'>> }
+  | { type: 'UPDATE_CLIP_PROPS'; clipId: string; props: Partial<Pick<Clip, 'speed' | 'volume' | 'normalizeLufs' | 'zoom' | 'overlay' | 'transitionIn' | 'fadeOutMs' | 'fit' | 'transform' | 'keyframes' | 'audioFadeInMs' | 'audioFadeOutMs' | 'audioDetached' | 'colour' | 'label' | 'animation' | 'speedRamp' | 'mask' | 'chromaKey' | 'ducking'>> }
   | { type: 'APPLY_SILENCE_CUTS'; clipId: string; spans: Span[] }
   | { type: 'ADD_CAPTION'; caption: Caption }
   | { type: 'ADD_CAPTIONS'; captions: Caption[] }
@@ -51,8 +56,9 @@ function clipById(p: Project, id: string): Clip {
   const c = p.clips.find(c => c.id === id); if (!c) throw new Error('Unknown clip'); return c;
 }
 function motionRange(c:Clip,sourceIn:number,sourceOut:number):Partial<Clip>{
-  if(!c.keyframes?.length)return {};const offset=(sourceIn-c.sourceInMs)/c.speed,length=Math.round((sourceOut-sourceIn)/c.speed),first=transformAt(c,offset);
-  return {transform:first,keyframes:sliceTransformKeys(c,offset,offset+length)};
+  const from=sourceTimelineMs(c,sourceIn),to=sourceTimelineMs(c,sourceOut),extra:Partial<Clip>={...(c.speedRamp?{speedRamp:sliceSpeedRamp(c,sourceIn,sourceOut)}:{}),...(c.animation?{animation:animationRange(c.animation,Math.round(from),duration(c))}:{})};
+  if(!c.keyframes?.length)return extra;const offset=from,length=Math.round(to-from),first=transformAt(c,offset);
+  return {...extra,transform:first,keyframes:sliceTransformKeys(c,offset,offset+length)};
 }
 function place(p: Project, c: Clip, wanted: number, snapMs = 0): number {
   const others = p.clips.filter(o => o.id !== c.id && o.trackId === c.trackId).sort((a, b) => a.timelineStartMs - b.timelineStartMs);
@@ -71,15 +77,15 @@ export function reduceProject(original: Project, command: Exclude<CoreCommand, {
     if(!(p.markers||[]).some(m=>m.id===cmd.id))return original;p.markers=(p.markers||[]).filter(m=>m.id!==cmd.id);
   } else if(cmd.type==='STYLE_CAPTIONS') {
     if(!unlocked(p,'T1'))return original;
-    if(Object.keys(cmd.props).some(k=>!['style','position','fontSize','maxWidth','x','y'].includes(k)))throw new Error('Unknown caption appearance');
+    if(Object.keys(cmd.props).some(k=>!['style','position','fontSize','maxWidth','x','y','animation'].includes(k)))throw new Error('Unknown caption appearance');
     for(const c of p.captions)if(!cmd.ids||cmd.ids.includes(c.id)){if(cmd.props.position!==undefined){delete c.x;delete c.y;}Object.assign(c,copy(cmd.props));}
   } else if(cmd.type==='PASTE_ATTRIBUTES') {
     if(!cmd.groups.length||cmd.groups.some(g=>!['transform','animation','audio','colour'].includes(g)))throw new Error('Choose transform, animation, audio or colour attributes');
     if(p.clips.some(c=>cmd.clipIds.includes(c.id)&&!unlocked(p,c.trackId)))return original;
     const source=cmd.source,sourceLength=duration(source);if(!Number.isFinite(sourceLength)||sourceLength<=0)throw new Error('Invalid attribute source');
     for(const c of p.clips.filter(c=>cmd.clipIds.includes(c.id))){
-      if(cmd.groups.includes('transform')){const asset=p.assets.find(a=>a.id===source.assetId);c.fit=source.fit||((asset?.height||0)>(asset?.width||0)&&p.settings.width>p.settings.height?'contain':'cover');c.overlay=copy(source.overlay);c.zoom=copy(source.zoom);if(source.transform)c.transform=copy(source.transform);else delete c.transform;}
-      if(cmd.groups.includes('animation')){const length=duration(c);c.keyframes=retimeTransformKeys(source.keyframes||[],length/sourceLength);}
+      if(cmd.groups.includes('transform')){const asset=p.assets.find(a=>a.id===source.assetId);c.fit=source.fit||((asset?.height||0)>(asset?.width||0)&&p.settings.width>p.settings.height?'contain':'cover');c.overlay=copy(source.overlay);c.zoom=copy(source.zoom);if(source.mask)c.mask=copy(source.mask);else delete c.mask;if(source.chromaKey)c.chromaKey=copy(source.chromaKey);else delete c.chromaKey;if(source.transform)c.transform=copy(source.transform);else delete c.transform;}
+      if(cmd.groups.includes('animation')){const length=duration(c);c.keyframes=retimeTransformKeys(source.keyframes||[],length/sourceLength);if(source.animation){c.animation=copy(source.animation);delete c.animation.offsetMs;delete c.animation.totalMs;}else delete c.animation;}
       if(cmd.groups.includes('colour'))c.colour=copy(source.colour||{brightness:0,contrast:1,saturation:1});
       if(cmd.groups.includes('audio')){c.volume=source.volume;c.normalizeLufs=source.normalizeLufs;c.audioFadeInMs=Math.min(duration(c),source.audioFadeInMs||0);c.audioFadeOutMs=Math.min(duration(c),source.audioFadeOutMs||0);}
     }
@@ -129,7 +135,7 @@ export function reduceProject(original: Project, command: Exclude<CoreCommand, {
       const portrait=cmd.asset.height>cmd.asset.width;p.settings.aspect=portrait?'9:16':'16:9';p.settings.width=portrait?1080:1920;p.settings.height=portrait?1920:1080;
     }
     p.assets.push(copy(cmd.asset));
-    if (!p.clips.length) { const track = cmd.asset.kind === 'audio' ? 'A1' : 'V1'; if (unlocked(p, track)) p.clips.push(createClip(nextId(p, 'clip'), cmd.asset, track)); }
+    if (!p.clips.length&&cmd.autoAdd!==false) { const track = cmd.asset.kind === 'audio' ? 'A1' : 'V1'; if (unlocked(p, track)) p.clips.push(createClip(nextId(p, 'clip'), cmd.asset, track)); }
   } else if (cmd.type === 'UPDATE_TRACK') {
     const track = p.tracks.find(t => t.id === cmd.trackId); if (!track) throw new Error('Unknown track');
     if (cmd.muted !== undefined) track.muted = cmd.muted; if (cmd.locked !== undefined) track.locked = cmd.locked;
@@ -143,23 +149,29 @@ export function reduceProject(original: Project, command: Exclude<CoreCommand, {
   } else if (cmd.type === 'SPLIT_AT_PLAYHEAD') {
     for (const c of [...p.clips]) {
       if ((cmd.clipId && c.id !== cmd.clipId) || (cmd.trackId && c.trackId !== cmd.trackId) || !unlocked(p, c.trackId) || cmd.timeMs <= c.timelineStartMs || cmd.timeMs >= endOf(c)) continue;
-      const source = Math.round(c.sourceInMs + (cmd.timeMs - c.timelineStartMs) * c.speed);
+      const source = Math.round(sourceAt(c,cmd.timeMs-c.timelineStartMs));
       if (source <= c.sourceInMs || source >= c.sourceOutMs) continue;
-      const right = copy(c); right.id = nextId(p, 'clip'); right.sourceInMs = source; right.timelineStartMs = cmd.timeMs;
+        const oldEnd=endOf(c),right = copy(c); right.id = nextId(p, 'clip'); right.sourceInMs = source; right.timelineStartMs = cmd.timeMs;
       const rightMotion=motionRange(c,source,c.sourceOutMs),leftMotion=motionRange(c,c.sourceInMs,source);Object.assign(right,rightMotion);Object.assign(c,leftMotion);
-      right.transitionIn = { type: 'none', durationMs: 0 }; c.sourceOutMs = source; c.fadeOutMs = 0; p.clips.push(right);
+        right.transitionIn = { type: 'none', durationMs: 0 }; c.sourceOutMs = source; c.fadeOutMs = 0;
+        // Source boundaries have millisecond precision; keep rounded ramp segments contiguous.
+        right.timelineStartMs=endOf(c);const rounding=endOf(right)-oldEnd;
+        if(rounding)for(const other of p.clips)if(other.id!==c.id&&other.trackId===c.trackId&&other.timelineStartMs>=oldEnd)other.timelineStartMs+=rounding;
+        p.clips.push(right);
     }
   } else if (cmd.type === 'ADD_CAPTION' || cmd.type === 'ADD_CAPTIONS' || cmd.type === 'UPDATE_CAPTION' || cmd.type === 'DELETE_CAPTION' || cmd.type === 'IMPORT_SRT') {
     if (!unlocked(p, 'T1')) return original;
     if (cmd.type === 'ADD_CAPTION') p.captions.push(copy(cmd.caption));
     if (cmd.type === 'ADD_CAPTIONS') p.captions.push(...copy(cmd.captions));
-    if (cmd.type === 'UPDATE_CAPTION') { const c = p.captions.find(c => c.id === cmd.id); if (!c) throw new Error('Unknown caption'); if (Object.keys(cmd.props).some(k => !['startMs', 'endMs', 'text', 'style', 'position', 'x', 'y', 'fontSize', 'maxWidth'].includes(k))) throw new Error('Unknown caption property'); Object.assign(c, cmd.props); }
+    if (cmd.type === 'UPDATE_CAPTION') { const c = p.captions.find(c => c.id === cmd.id); if (!c) throw new Error('Unknown caption'); if (Object.keys(cmd.props).some(k => !['startMs', 'endMs', 'text', 'style', 'position', 'x', 'y', 'fontSize', 'maxWidth', 'animation'].includes(k))) throw new Error('Unknown caption property'); Object.assign(c, cmd.props); }
     if (cmd.type === 'DELETE_CAPTION') p.captions = p.captions.filter(c => c.id !== cmd.id);
     if (cmd.type === 'IMPORT_SRT') for (const c of parseSrt(cmd.text)) { c.id = nextId(p, 'cap'); p.captions.push(c); }
   } else {
     const c = clipById(p, cmd.clipId);
     if (!unlocked(p, c.trackId)) return original;
-    if (cmd.type === 'DELETE_CLIP' || cmd.type === 'RIPPLE_DELETE') {
+    if(cmd.type==='SET_SPEED_RAMP'){const old=duration(c),end=endOf(c);if(cmd.points.length)c.speedRamp=copy(cmd.points);else delete c.speedRamp;c.speed=1;const delta=duration(c)-old;if(c.keyframes)c.keyframes=retimeTransformKeys(c.keyframes,duration(c)/old);if(c.animation){delete c.animation.offsetMs;delete c.animation.totalMs;}for(const other of p.clips)if(other.id!==c.id&&other.trackId===c.trackId&&other.timelineStartMs>=end)other.timelineStartMs+=delta;}
+    else if(cmd.type==='CLEAR_EFFECT'){if(cmd.effect==='mask')delete c.mask;else if(cmd.effect==='chromaKey')delete c.chromaKey;else if(cmd.effect==='ducking')delete c.ducking;else if(cmd.effect==='animation')delete c.animation;else throw new Error('Unknown effect');}
+    else if (cmd.type === 'DELETE_CLIP' || cmd.type === 'RIPPLE_DELETE') {
       p.clips = p.clips.filter(o => o.id !== c.id);
       if (cmd.type === 'RIPPLE_DELETE') {
         const len = duration(c), end = endOf(c);
@@ -168,13 +180,13 @@ export function reduceProject(original: Project, command: Exclude<CoreCommand, {
       }
     } else if (cmd.type === 'TRIM_IN' || cmd.type === 'TRIM_OUT') {
       const isIn = cmd.type === 'TRIM_IN', old = isIn ? c.sourceInMs : c.sourceOutMs;
-      const source = cmd.sourceMs ?? (cmd.timeMs === undefined ? old + (cmd.deltaMs ?? 0) : c.sourceInMs + (cmd.timeMs - c.timelineStartMs) * c.speed);
-      if (isIn) { const n = Math.max(0, Math.min(c.sourceOutMs - 1, Math.round(source))); const start = c.timelineStartMs + Math.round((n - c.sourceInMs) / c.speed); if (start < 0) throw new Error('Trim before timeline start'); const motion=motionRange(c,n,c.sourceOutMs);c.timelineStartMs = start; c.sourceInMs = n;Object.assign(c,motion); }
+      const source = cmd.sourceMs ?? (cmd.timeMs === undefined ? old + (cmd.deltaMs ?? 0) : sourceAt(c,cmd.timeMs-c.timelineStartMs));
+      if (isIn) { const n = Math.max(0, Math.min(c.sourceOutMs - 1, Math.round(source))); const start = c.timelineStartMs + Math.round(sourceTimelineMs(c,n)); if (start < 0) throw new Error('Trim before timeline start'); const motion=motionRange(c,n,c.sourceOutMs);c.timelineStartMs = start; c.sourceInMs = n;Object.assign(c,motion); }
       else {const n=Math.min(p.assets.find(a => a.id === c.assetId)!.durationMs, Math.max(c.sourceInMs + 1, Math.round(source))),motion=motionRange(c,c.sourceInMs,n);c.sourceOutMs=n;Object.assign(c,motion);}
     } else if (cmd.type === 'MOVE_CLIP') {
       if (cmd.trackId) { if (!unlocked(p, cmd.trackId)) return original; c.trackId = cmd.trackId; }
       c.timelineStartMs = place(p, c, cmd.timeMs, cmd.snapMs);
-    } else if (cmd.type === 'UPDATE_CLIP_PROPS') { if (Object.keys(cmd.props).some(k => !['speed', 'volume', 'normalizeLufs', 'zoom', 'overlay', 'transitionIn', 'fadeOutMs', 'fit', 'transform', 'keyframes', 'audioFadeInMs', 'audioFadeOutMs', 'audioDetached', 'colour', 'label'].includes(k))) throw new Error('Unknown clip property'); const oldSpeed=c.speed;Object.assign(c, copy(cmd.props));if(cmd.props.speed!==undefined&&cmd.props.keyframes===undefined&&c.keyframes){c.keyframes=retimeTransformKeys(c.keyframes,oldSpeed/c.speed);} }
+    } else if (cmd.type === 'UPDATE_CLIP_PROPS') { if (Object.keys(cmd.props).some(k => !['speed', 'volume', 'normalizeLufs', 'zoom', 'overlay', 'transitionIn', 'fadeOutMs', 'fit', 'transform', 'keyframes', 'audioFadeInMs', 'audioFadeOutMs', 'audioDetached', 'colour', 'label', 'animation', 'speedRamp', 'mask', 'chromaKey', 'ducking'].includes(k))) throw new Error('Unknown clip property'); const oldLength=duration(c);Object.assign(c,copy(cmd.props));if(cmd.props.speedRamp?.length)c.speed=1;if(cmd.props.speed!==undefined&&cmd.props.speedRamp===undefined)delete c.speedRamp;if((cmd.props.speed!==undefined||cmd.props.speedRamp!==undefined)&&cmd.props.keyframes===undefined&&c.keyframes)c.keyframes=retimeTransformKeys(c.keyframes,duration(c)/oldLength); }
     else if (cmd.type === 'APPLY_SILENCE_CUTS') {
       const spans: Span[] = [];
       for (const span of [...cmd.spans].sort((a, b) => a.startMs - b.startMs)) {

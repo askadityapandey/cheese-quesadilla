@@ -3,6 +3,11 @@ use rune::{El, color::hex, el};
 // Original 7x7 glyphs, drawn on a two-point grid. No font or raster asset dependency.
 pub fn glyph(name: &str) -> El {
     let rows: [u8; 7] = match name {
+        "animate" => [8, 28, 42, 73, 42, 28, 8],
+        "microphone" => [28, 34, 34, 107, 62, 8, 28],
+        "speed-curve" => [1, 2, 4, 8, 16, 32, 127],
+        "mask" => [28, 34, 73, 85, 73, 34, 28],
+        "ducking" => [65, 65, 34, 20, 8, 8, 127],
         "marker" => [62, 34, 62, 34, 62, 8, 8],
         "colour" => [8, 28, 62, 127, 62, 28, 8],
         "attributes" => [31, 17, 125, 85, 117, 68, 124],
@@ -43,6 +48,11 @@ pub fn glyph(name: &str) -> El {
 }
 pub fn for_key(key: &str) -> Option<&'static str> {
     Some(match key {
+        "animate-layer" | "animate-text" => "animate",
+        "voiceover" | "begin-recording" | "recording-controls" => "microphone",
+        "speed-ramps" => "speed-curve",
+        "mask-key" => "mask",
+        "audio-ducking" => "ducking",
         "play" => "play",
         "start" => "start",
         "step-back" => "previous",

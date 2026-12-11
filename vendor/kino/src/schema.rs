@@ -224,6 +224,10 @@ pub struct Transition {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Clip {
+    #[serde(default)]pub animation:Option<crate::effects::Animation>,
+    #[serde(default)]pub mask:Option<crate::effects::Mask>,
+    #[serde(default)]pub chroma_key:Option<crate::effects::ChromaKey>,
+    #[serde(default)]pub speed_curve:Vec<crate::effects::SpeedPoint>,
     #[serde(default)]
     pub keyframes: Vec<LayerKeyframe>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -258,7 +262,7 @@ impl Clip {
             return ms;
         }
         if self.speed.is_finite() && self.speed > 0.0 {
-            (self.source_out_ms.saturating_sub(self.source_in_ms) as f64 / self.speed).ceil() as u64
+            crate::effects::timeline_ms(&self.speed_curve,self.source_out_ms.saturating_sub(self.source_in_ms) as f64,self.speed).ceil() as u64
         } else {
             0
         }
@@ -306,6 +310,7 @@ fn accent() -> String {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Caption {
+    #[serde(default)]pub animation:Option<crate::effects::Animation>,
     #[serde(default)]
     pub x: Option<f64>,
     #[serde(default)]
@@ -520,6 +525,11 @@ impl Timeline {
             }
         }
         for c in &self.clips {
+            if !crate::effects::valid_animation(c.animation.as_ref()){add(Some(&c.id),"animation","animation","Invalid animation","Use supported presets and durations up to 10000 ms");}
+            if !c.speed_curve.is_empty() && (c.speed_curve.len()<2||c.speed_curve.len()>32||c.speed_curve[0].at!=0.||c.speed_curve.last().unwrap().at!=1.||c.speed_curve.iter().enumerate().any(|(i,k)|!k.at.is_finite()||!k.speed.is_finite()||!(0.0..=1.).contains(&k.at)||!(0.25..=4.).contains(&k.speed)||(i>0&&k.at<=c.speed_curve[i-1].at))){add(Some(&c.id),"speedCurve","speedCurve","Invalid speed curve","Use ordered source fractions from 0 to 1 and speeds 0.25–4");}
+            if c.mask.as_ref().is_some_and(|m|!["rectangle","ellipse"].contains(&m.kind.as_str())||![m.x,m.y,m.width,m.height,m.feather].iter().all(|v|v.is_finite())||!(0.0..=1.).contains(&m.x)||!(0.0..=1.).contains(&m.y)||!(0.01..=1.).contains(&m.width)||!(0.01..=1.).contains(&m.height)||!(0.0..=0.25).contains(&m.feather)){add(Some(&c.id),"mask","mask","Invalid mask","Use normalized bounds and feather 0–0.25");}
+            if c.chroma_key.as_ref().is_some_and(|k|k.color.len()!=7||color(&k.color).is_none()||![k.tolerance,k.softness,k.spill].iter().all(|v|v.is_finite())||!(0.0..=0.7).contains(&k.tolerance)||!(0.001..=0.5).contains(&k.softness)||!(0.0..=1.).contains(&k.spill)){add(Some(&c.id),"chromaKey","chromaKey","Invalid chroma key","Use a hex colour and valid tolerance/softness/spill");}
+
             if let Some(v) = &c.viewport {
                 if !(0.001..=1.).contains(&v.width)
                     || !(0.001..=1.).contains(&v.height)
@@ -543,8 +553,7 @@ impl Timeline {
                 }
             }
             if let Some(ms) = c.duration_ms {
-                let natural = ((c.source_out_ms.saturating_sub(c.source_in_ms)) as f64 / c.speed)
-                    .ceil() as u64;
+                let natural=crate::effects::timeline_ms(&c.speed_curve,c.source_out_ms.saturating_sub(c.source_in_ms) as f64,c.speed).ceil() as u64;
                 if natural.abs_diff(ms) > 1 {
                     add(
                         Some(&c.id),
@@ -683,6 +692,7 @@ impl Timeline {
             }
         }
         for c in &self.captions {
+            if !crate::effects::valid_animation(c.animation.as_ref()){add(Some(&c.id),"animation","animation","Invalid caption animation","Use supported animation presets");}
             if c.end_ms <= c.start_ms
                 || !["bold-box", "minimal", "word-highlight", "accent-highlight"]
                     .contains(&c.style.as_str())

@@ -124,7 +124,8 @@ pub fn rect(
         / (number(&asset["height"], ch)
             * (1. - number(&crop["top"], 0.) - number(&crop["bottom"], 0.)));
     let contain = clip["fit"] == "contain" || (clip["fit"].is_null() && aspect < 1. && cw > ch);
-    let scale = number(&pose["scale"], 1.);
+    let motion=layer_animation(clip,at-number(&clip["timelineStartMs"],0.),number(&clip["durationMs"],1.));
+    let scale = number(&pose["scale"], 1.)*motion.scale;
     let (w, h) = if contain {
         (
             (cw.min(ch * aspect) / cw) * scale,
@@ -134,8 +135,8 @@ pub fn rect(
         (scale, scale)
     };
     Rect {
-        x: number(&pose["x"], 0.5),
-        y: number(&pose["y"], 0.5),
+        x: number(&pose["x"], 0.5)+motion.x,
+        y: number(&pose["y"], 0.5)+motion.y,
         w,
         h,
         rotation: number(&pose["rotation"], 0.),
@@ -199,3 +200,6 @@ mod tests {
         assert_eq!(cmd["props"]["keyframes"].as_array().unwrap().len(), 3);
     }
 }
+
+fn layer_animation(c:&Value,at:f64,length:f64)->super::effects::AnimationPose{let a=serde_json::from_value::<super::effects::Animation>(c["animation"].clone()).ok();super::effects::animation(a.as_ref(),at.max(0.) as u64,length as u64)}
+pub fn text_rect_at(c:&Value,settings:&Value,at:f64)->Rect{let mut r=text_rect(c,settings);let m=layer_animation(c,at-number(&c["startMs"],0.),number(&c["endMs"],1.)-number(&c["startMs"],0.));r.x+=m.x;r.y+=m.y;r.w*=m.scale;r.h*=m.scale;r}

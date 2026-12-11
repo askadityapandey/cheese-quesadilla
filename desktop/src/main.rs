@@ -2,6 +2,10 @@
 mod bridge;
 mod icons;
 mod layers;
+mod finishing;
+#[allow(dead_code)]
+#[path="../../vendor/kino/src/effects.rs"]
+mod effects;
 use bridge::Bridge;
 use rune::{
     App, AppSpec, CloseResponse, Color, Cursor, Cx, Drag, El, FileDialogOptions, Key, KeyEvent,
@@ -125,6 +129,7 @@ struct State {
     clip_label: TextEdit,
     attribute_groups: Vec<String>,
 
+    finishing: finishing::Draft,
     snap: bool,
     snap_at: Option<f64>,
     drag_mode: String,
@@ -189,6 +194,7 @@ impl Default for State {
                 "colour".into(),
                 "audio".into(),
             ],
+            finishing: finishing::Draft::default(),
             snap: true,
             snap_at: None,
             drag_mode: String::new(),
@@ -560,7 +566,7 @@ fn relink(_: &mut State, tx: &mut Tx, asset_id: String) {
     );
 }
 fn notices(s: &State) -> El {
-    let mut notices = col().w_full().gap(1.);
+    let mut notices = col().w_full().gap(1.).shrink_by(0.);
     if !string(&s.data["previewError"]).is_empty() && arr(&s.data["missingAssets"]).is_empty() {
         notices = notices.child(
             row()
@@ -715,7 +721,13 @@ fn notices(s: &State) -> El {
                 .child(button("dismiss-error", "Dismiss", |s, _| s.error.clear())),
         );
     }
-    notices
+    let mut height=0.;
+    if !string(&s.data["previewError"]).is_empty()&&arr(&s.data["missingAssets"]).is_empty(){height+=43.;}
+    if !s.data["recovery"].is_null(){height+=41.;}
+    if !arr(&s.data["missingAssets"]).is_empty(){height+=41.;}
+    for action in ["export_video","auto_caption"]{if arr(&s.data["jobs"]).iter().rev().any(|j|j["action"]==action&&!s.hidden_jobs.contains(&j["id"].as_u64().unwrap_or(0))){height+=43.;}}
+    if !s.error.is_empty(){height+=45.;}
+    notices.h(height).min_h(height)
 }
 fn header(s: &State) -> El {
     row()
@@ -876,11 +888,11 @@ fn preview_gesture(s: &mut State, d: &mut Drag) {
                 if at < num(&c["startMs"]) || at >= num(&c["endMs"]) {
                     continue;
                 }
-                let r = layers::text_rect(c, &t["settings"]);
+                let r = layers::text_rect_at(c, &t["settings"], at);
                 if r.contains(nx, ny, d.w as f64, d.h as f64) {
                     hit = Some((
                         string(&c["id"]),
-                        json!({"kind":"text","entity":c,"pose":{"x":r.x,"y":r.y,"fontSize":layers::number(&c["fontSize"],59.4),"maxWidth":layers::number(&c["maxWidth"],0.8)}}),
+                        json!({"kind":"text","entity":c,"pose":{"x":layers::text_rect(c,&t["settings"]).x,"y":layers::text_rect(c,&t["settings"]).y,"fontSize":layers::number(&c["fontSize"],59.4),"maxWidth":layers::number(&c["maxWidth"],0.8)}}),
                         r,
                     ));
                     break;
@@ -1091,7 +1103,7 @@ fn viewer(s: &State) -> El {
                     c["x"] = p["x"].clone();
                     c["y"] = p["y"].clone();
                 }
-                layers::text_rect(&c, &t["settings"])
+                layers::text_rect_at(&c, &t["settings"], num(&t["playheadMs"]))
             })
     } else {
         s.selected()
@@ -1323,6 +1335,7 @@ fn volume_slider(s: &State, c: &Value) -> El {
 }
 fn inspector(s: &State) -> El {
     let mut content = col().gap(12.).w_full();
+    if s.data["micActive"]==true||s.data["recording"]==true{content=content.child(button("recording-controls","Recording controls",|s,_|s.modal="voiceover".into()));}
     if let Some(c) = arr(&s.timeline()["captions"])
         .into_iter()
         .find(|c| c["id"] == s.selected_caption)
@@ -1338,6 +1351,7 @@ fn inspector(s: &State) -> El {
                 "Edit text & style",
                 move |s, _| s.caption_open(Some(&cap)),
             ))
+            .child(button("animate-text", "Animate layer", |s,_|finishing::open_animation(s)))
             .child(button("center-caption", "Center text", move |s, _| {
                 s.edit(json!({"type":"UPDATE_CAPTION","id":id,"props":{"x":0.5,"y":0.5}}))
             }));
@@ -1357,9 +1371,11 @@ fn inspector(s: &State) -> El {
                 .map(|a| name(a["path"].as_str().unwrap_or("Clip")))
                 .unwrap_or_else(|| "Clip".into())
         };
-        content=content.child(label(title)).child(row().gap(6.).child(button("rename-clip","Name",|s,_|{if let Some(c)=s.selected(){s.clip_label=TextEdit::new(string(&c["label"]));s.modal="rename-clip".into();}}).px(8.).help("Rename clip"))
+        content=content.child(label(title)).child(button("animate-layer","Animate layer",|s,_|finishing::open_animation(s))).child(row().gap(6.).child(button("rename-clip","Name",|s,_|{if let Some(c)=s.selected(){s.clip_label=TextEdit::new(string(&c["label"]));s.modal="rename-clip".into();}}).px(8.).help("Rename clip"))
 .child(button("colour-controls","Colour",|s,_|s.modal="colour-controls".into()).px(8.))
 .child(button("motion-controls","Keyframes",|s,_|s.modal="motion-controls".into()).px(8.))).child(muted(format!("{} — {}",clock(num(&c["timelineStartMs"])),clock(num(&c["timelineStartMs"])+num(&c["durationMs"])))))
+ .child(row().gap(6.).child(button("speed-ramps","Speed ramp",|s,_|s.modal="speed-ramps".into()).px(8.)).child(button("mask-key","Mask / key",|s,_|s.modal="mask-key".into()).px(8.)))
+ .child(button("audio-ducking","Music ducking",|s,_|s.modal="audio-ducking".into()))
  .child(property("speed","Speed",num(&c["speed"]),0.25,0.25,4.,"speed")).child(volume_slider(s,&c))
  .child(button("normalize",if c["normalizeLufs"]==true{"✓ Loudness normalized"}else{"Normalize loudness"},|s,_|{if let Some(c)=s.selected(){s.props(json!({"normalizeLufs":c["normalizeLufs"]!=true}));}}))
  .child(row().gap(6.).child(button("zoom-out","Zoom −",|s,_|{if let Some(c)=s.selected(){let mut z=c["zoom"].clone();z["scale"]=json!((num(&z["scale"])-0.1).max(1.));z["targetScale"]=z["scale"].clone();s.props(json!({"zoom":z}));}})).child(button("zoom-in","Zoom +",|s,_|{if let Some(c)=s.selected(){let mut z=c["zoom"].clone();z["scale"]=json!((num(&z["scale"])+0.1).min(8.));z["targetScale"]=z["scale"].clone();s.props(json!({"zoom":z}));}})))
@@ -1509,6 +1525,7 @@ fn inspector(s: &State) -> El {
         .padding(14.)
         .gap(14.)
         .child(label("INSPECTOR"))
+
         .child(
             el().grow(1.)
                 .min_h(0.)
@@ -2282,8 +2299,8 @@ fn caption_style_values(s: &State) -> Result<Value, String> {
             .iter()
             .find(|c| c["id"] == s.caption_id)
         {
-            for name in ["x", "y"] {
-                if c[name].is_number() {
+            for name in ["x", "y", "animation"] {
+                if c[name].is_number() || (name=="animation" && c[name].is_object()) {
                     props[name] = c[name].clone();
                 }
             }
@@ -2634,6 +2651,7 @@ fn overlay(s: &State) -> Option<El> {
                 }
                 panel=panel.child(row().gap(8.).child(button("cancel","Cancel",|s,_|s.modal.clear())).child(primary("apply-attributes","Apply to selection",|s,_|{s.send(json!({"action":"paste_attributes","clipIds":chosen_ids(s),"groups":s.attribute_groups}));s.modal.clear();}).disabled(s.data["hasAttributes"]!=true||s.attribute_groups.is_empty()||chosen_ids(s).is_empty())));
             }
+            "layer-animation"|"speed-ramps"|"mask-key"|"audio-ducking"|"voiceover" => {panel=finishing::panel(s,panel);}
             "colour-controls" => {
                 panel=panel.child(label("COLOUR" )).child(muted("Adjust the selected clip. Changes appear in preview and export."))
                     .child(colour_row(s,"brightness","Brightness",0.05,-1.,1.)).child(colour_row(s,"contrast","Contrast",0.1,0.,3.)).child(colour_row(s,"saturation","Saturation",0.1,0.,3.))
@@ -3047,7 +3065,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
                 .center_y()
                 .child(muted(status))
                 .child(el().grow(1.))
-                .child(muted("KINO / LOCAL / MCP")),
+                .child(if s.data["micActive"]==true||s.data["recording"]==true{button("global-stop-recording","[REC] Stop microphone",|s,_|s.send(json!({"action":"stop_recording"})))}else{button("voiceover","Record voiceover",|s,_|{s.send(json!({"action":"audio_devices"}));s.modal="voiceover".into();}).h(24.)}),
         )
         .on_drop_files(|s: &mut State, paths, _| {
             for p in paths {
@@ -3663,9 +3681,27 @@ mod tests {
         rt.state.data["canRetryExport"] = json!(true);
         rt.invalidate();
         rt.frame(0.);
+        rt.frame(1.);
         click(&mut rt, "recover");
         assert_eq!(rt.state.sent.last().unwrap()["action"], "recover");
+        rt.frame(1.);
         click(&mut rt, "retry-export");
         assert_eq!(rt.state.sent.last().unwrap()["action"], "retry_export");
     }
+    #[test]
+    fn layer_animation_picker_preserves_keys_and_targets_text_or_picture(){
+        let mut rt=runtime();click(&mut rt,"animate-layer");click(&mut rt,"anim-soft-pop");click(&mut rt,"animation-exit");click(&mut rt,"anim-fade");click(&mut rt,"apply-animation");let c=&rt.state.sent.last().unwrap()["command"];assert_eq!(c["type"],"UPDATE_CLIP_PROPS");assert_eq!(c["props"]["animation"]["enter"],"soft-pop");assert!(c["props"]["keyframes"].is_null());
+        rt.state.selected_caption="cap_1".into();rt.invalidate();rt.frame(0.);click(&mut rt,"animate-text");click(&mut rt,"anim-rise");click(&mut rt,"apply-animation");assert_eq!(rt.state.sent.last().unwrap()["command"]["id"],"cap_1");
+    }
+    #[test]
+    fn ramp_mask_key_and_ducking_controls_send_core_effects(){
+        let mut rt=runtime();rt.state.modal="speed-ramps".into();rt.invalidate();rt.frame(0.);click(&mut rt,"ramp-montage");assert_eq!(rt.state.sent.last().unwrap()["command"]["type"],"SET_SPEED_RAMP");
+        rt.state.modal="mask-key".into();rt.invalidate();rt.frame(0.);click(&mut rt,"mask-ellipse");assert_eq!(rt.state.sent.last().unwrap()["command"]["props"]["mask"]["kind"],"ellipse");click(&mut rt,"green-key");assert_eq!(rt.state.sent.last().unwrap()["command"]["props"]["chromaKey"]["color"],"#00ff00");
+        rt.state.modal="audio-ducking".into();rt.invalidate();rt.frame(0.);click(&mut rt,"duck-A1");assert_eq!(rt.state.sent.last().unwrap()["command"]["props"]["ducking"]["trackId"],"A1");
+    }
+    #[test]
+    fn microphone_needs_explicit_record_and_has_visible_stop(){
+        let mut rt=runtime();rt.state.data["audioDevices"]=json!([{"id":"synthetic","name":"Test device"}]);rt.state.modal="voiceover".into();rt.invalidate();rt.frame(0.);click(&mut rt,"device-synthetic");assert!(!rt.state.sent.iter().any(|v|v["action"]=="start_recording"));click(&mut rt,"begin-recording");assert_eq!(rt.state.sent.last().unwrap()["action"],"start_recording");rt.state.data["micActive"]=json!(true);rt.invalidate();rt.frame(0.);click(&mut rt,"global-stop-recording");assert_eq!(rt.state.sent.last().unwrap()["action"],"stop_recording");
+    }
+
 }

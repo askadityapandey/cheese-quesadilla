@@ -1,6 +1,6 @@
 import type {Caption,Project} from './schema.ts';
 export type CaptionFormat='srt'|'vtt'|'txt';
-export type CaptionAppearance=Pick<Caption,'style'|'position'|'x'|'y'|'fontSize'|'maxWidth'>;
+export type CaptionAppearance=Pick<Caption,'style'|'position'|'x'|'y'|'fontSize'|'maxWidth'|'animation'>;
 export function findCaptions(project:Project,query=''):Caption[]{
   const needle=query.trim().toLowerCase();return project.captions.filter(c=>!needle||c.text.toLowerCase().includes(needle)).sort((a,b)=>a.startMs-b.startMs||a.endMs-b.endMs||a.id.localeCompare(b.id));
 }
@@ -12,4 +12,4 @@ export function captionDocument(project:Project,format:CaptionFormat):string{
   const separator=format==='srt'?',':'.';
   return (format==='vtt'?'WEBVTT\n\n':'')+captions.map((c,i)=>`${i+1}\n${stamp(c.startMs,separator)} --> ${stamp(c.endMs,separator)}\n${format==='vtt'?c.text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'):c.text}\n`).join('\n');
 }
-export function captionAppearance(c:Caption):CaptionAppearance{return {style:c.style,position:c.position,fontSize:c.fontSize??59.4,maxWidth:c.maxWidth??.8,...(c.x!==undefined?{x:c.x}:{}),...(c.y!==undefined?{y:c.y}:{})};}
+export function captionAppearance(c:Caption):CaptionAppearance{return {...(c.animation?{animation:{enter:c.animation.enter,exit:c.animation.exit,inMs:c.animation.inMs,outMs:c.animation.outMs}}:{}),style:c.style,position:c.position,fontSize:c.fontSize??59.4,maxWidth:c.maxWidth??.8,...(c.x!==undefined?{x:c.x}:{}),...(c.y!==undefined?{y:c.y}:{})};}

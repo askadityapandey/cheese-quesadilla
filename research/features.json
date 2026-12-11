@@ -53,7 +53,7 @@
     },
     {
       "id": "audio-ducking",
-      "status": "backlog",
+      "status": "implemented",
       "priority": 2,
       "scope": "Lower music under speech, with the same envelope in playback and export",
       "sources": [
@@ -62,7 +62,7 @@
     },
     {
       "id": "speed-ramps",
-      "status": "backlog",
+      "status": "implemented",
       "priority": 2,
       "scope": "Variable playback speed with source-time mapping and audio synchronization",
       "sources": [
@@ -71,7 +71,7 @@
     },
     {
       "id": "masks-chroma-key",
-      "status": "backlog",
+      "status": "implemented",
       "priority": 3,
       "scope": "Feathered masks and chroma key in the shared compositor",
       "sources": [
@@ -80,18 +80,26 @@
     },
     {
       "id": "voiceover-recording",
-      "status": "backlog",
+      "status": "implemented",
       "priority": 3,
       "scope": "Local microphone capture and recording into an audio track",
       "sources": []
+    },
+    {
+      "id": "layer-animation-presets",
+      "status": "implemented",
+      "priority": 1,
+      "scope": "Entrance / exit presets for text, images and video, composed with existing keyframes",
+      "sources": [],
+      "requestedBy": "User"
     }
   ],
   "validation": {
-    "nodeTests": 90,
-    "nativeUiTests": 26,
-    "kinoTests": 21,
+    "nodeTests": 98,
+    "nativeUiTests": 31,
+    "kinoTests": 23,
     "nativeBuild": "scriptc: 100% statically compiled, standalone Windows EXE built",
-    "packageCheck": "Installed with isolated app-data and System32-only PATH; native CLI and desktop, local ASR, Unicode caption search/export/presets, actual native MCP, Kino frame/export, uninstall preserving projects",
+    "packageCheck": "Isolated app-data and System32-only PATH; native CLI/MCP/backend, local captions, Unicode, animations, speed-ramp export, masks/key, ducking, microphone device listing (no hardware capture), install/uninstall preserving projects",
     "testConcurrency": 2
   }
 }

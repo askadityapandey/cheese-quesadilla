@@ -446,3 +446,41 @@ Windows host is not asked to initialize many GPU contexts and encoders together.
 Assertions and media checks are unchanged; this bounds the test workload rather
 than retrying failed renders. `node --test --test-concurrency=2 test/*.test.ts`
 is the equivalent direct command.
+
+Select a video/image layer or a text layer, then choose **Animate layer** in the
+Inspector. Pick an entrance and exit, set their lengths, and click **Apply & play**.
+Rise, Float, Soft pop, Gentle zoom, Fade and both slides are intentionally subtle;
+None disables either end. Presets compose with manual keyframes. Splitting or
+trimming preserves the original animation phase instead of replaying an entrance.
+Entrance and exit durations in the picker must fit the layer.
+
+The Inspector also offers **Speed ramp**, **Mask / key**, and **Music ducking**.
+Speed ramps use source-relative rate points, preserve pitch, and ripple later
+clips on the same track in one undo. Masks support rectangle/ellipse, feathering
+and inversion; chroma key supports custom colours, softness and spill removal.
+Ducking detects speech on the chosen voice track and applies an attack/release
+envelope to music. Playback and export use the same prepared audio.
+
+**Record voiceover** lists local microphones. Select a device and an unlocked
+audio track with no clips after the playhead, then click **Record microphone**.
+The status bar shows `[REC] Stop microphone` while recording. Stop adds one clip
+at the captured playhead; the WAV is saved under the app settings recordings
+directory (or an explicit CLI output), outside the disposable cache. Undo removes
+the timeline edit and retains the media. The recording dialog also offers Cancel.
+Use headphones when recording with timeline playback. Agent microphone capture
+requires human approval; tests capture synthetic audio without opening a device.
+
+```sh
+splice animation film.splice.json --clip clip_1 --enter soft-pop --exit fade --in-ms 320 --out-ms 220 --json
+splice animation film.splice.json --caption cap_1 --enter rise --exit fade --json
+splice speed-ramp film.splice.json --clip clip_1 --points '[{"at":0,"speed":0.5},{"at":1,"speed":2}]' --json
+splice audio-devices film.splice.json --json
+splice record film.splice.json --device "Microphone (device name)" --seconds 10 --track A2 --at 1500 -o voiceover.wav --json
+```
+
+`effects --props` / MCP `set_clip_effects` additionally accept `animation`,
+`speedRamp`, `mask`, `chromaKey` and `ducking`. `SET_SPEED_RAMP` ripples duration
+changes; `CLEAR_EFFECT` removes `animation`, `mask`, `chromaKey`, or `ducking`.
+Custom ramp points start at 0, end at 1, increase in order, and use 0.25–4× rates.
+MCP adds `record_voiceover` (`device`, `seconds`, `timeMs`, `trackId`, `outputPath`)
+and `cancel_recording`. All edits retain the shared undo and agent review model.

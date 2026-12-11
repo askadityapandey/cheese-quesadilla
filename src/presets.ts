@@ -6,7 +6,7 @@ import {captionAppearance} from './captions.ts';
 import type {CaptionAppearance} from './captions.ts';
 export interface CaptionPreset {name:string;props:CaptionAppearance}
 function appearance(props:CaptionAppearance):CaptionAppearance{
-  if(Object.keys(props).some(k=>!['style','position','fontSize','maxWidth','x','y'].includes(k)))throw new Error('Invalid caption preset');
+  if(Object.keys(props).some(k=>!['style','position','fontSize','maxWidth','x','y','animation'].includes(k)))throw new Error('Invalid caption preset');
   const p=createProject();p.captions.push({id:'check',startMs:0,endMs:1,text:'Preset',...props});validateProject(p);return captionAppearance(p.captions[0]);
 }
 export function captionPresets():CaptionPreset[]{

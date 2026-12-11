@@ -163,6 +163,10 @@ impl Engine {
                 LayerInput {
                     size,
                     uv_rect,
+                    mask_rect:l.mask.as_ref().map(|m|[m.x as f32,m.y as f32,m.width as f32,m.height as f32]).unwrap_or([0.5,0.5,1.,1.]),
+                    mask_params:l.mask.as_ref().map(|m|[if m.kind=="ellipse"{2.}else{1.},m.feather as f32,if m.invert{1.}else{0.},0.]).unwrap_or([0.;4]),
+                    key_color:l.chroma_key.as_ref().map(|k|{let c=crate::schema::color(&k.color).unwrap();[c[0] as f32/255.,c[1] as f32/255.,c[2] as f32/255.,1.]}).unwrap_or([0.;4]),
+                    key_params:l.chroma_key.as_ref().map(|k|[k.tolerance as f32,k.softness as f32,k.spill as f32,0.]).unwrap_or([0.;4]),
                     image: img,
                     x: l.x as f32,
                     y: l.y as f32,

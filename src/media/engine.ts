@@ -1,3 +1,5 @@
+import {AudioRecorder} from './recording.ts';
+import type {AudioDevice} from './recording.ts';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
@@ -21,6 +23,7 @@ export interface RenderEngine {
   cancelExport?: ()=>Promise<void>;
   cancelPreparation?: ()=>void;
   cancelTranscription?: ()=>void;
+  recordingActive():boolean;recordAudio(device:string,seconds:number):Promise<string>;audioDevices():Promise<AudioDevice[]>;startRecording(device:string,seconds?:number):void;stopRecording():Promise<string>;cancelRecording():Promise<void>;previewAudio?(project:Project,clipId:string):Promise<string>;
   transcribe(path:string,options:TranscriptionOptions):Promise<Caption[]>;
   cacheDir: string;
   probe(path: string): Promise<MediaInfo>;
@@ -39,6 +42,7 @@ export function projectCacheDir(projectPath: string, override?: string): string 
   return join(tmpdir(), 'splice-cache', hash);
 }
 export class FfmpegRenderEngine implements RenderEngine {
+  recorder=new AudioRecorder();recordingActive(){return !!this.recorder.child;}async recordAudio(device:string,seconds:number){this.recorder.start(this.cacheDir,device,seconds);return await this.recorder.done!;}audioDevices(){return this.recorder.devices();}startRecording(device:string,seconds=3600){this.recorder.start(this.cacheDir,device,seconds);}stopRecording(){return this.recorder.stop();}cancelRecording(){return this.recorder.cancel();}
   name = 'ffmpeg'; compositedPreview = false;
   cacheDir: string; frames = new FrameCache(); projectPath: string; cacheOverride?: string;
   preparationToken=new TaskToken();

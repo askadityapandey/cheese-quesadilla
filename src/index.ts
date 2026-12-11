@@ -29,6 +29,9 @@ Usage: splice <command> <project.splice.json> [options]
   caption export <project> -o <file> [--format srt|vtt|txt] [--overwrite]
   caption style <project> --props '<appearance-JSON>' [--ids <caption-ids>]
   caption preset-save <project> --id <caption> --name <name>; caption presets <project>
+  animation --clip <id>|--caption <id> [--enter rise] [--exit fade] [--in-ms 320] [--out-ms 220]
+  speed-ramp --clip <id> --points '[{"at":0,"speed":1},{"at":1,"speed":2}]'
+  audio-devices; record --device <name> --seconds <n> [--at <ms>] [--track A1] [-o <new.wav>]
   jumpcut [--dry-run] [--noise-db -32] [--min-ms 350], undo, redo
   export -o <out.mp4> [--aspect 16:9|9:16] [--resolution 720|1080|2160]
     [--fps 30] [--quality small|standard|high] [--encoder auto|software] [--overwrite]
@@ -49,7 +52,7 @@ async function main(): Promise<void> {
   }
   if (args[0] === '--new') { if (!args[1]) throw new Error('Missing path'); writeFileSync(args[1], JSON.stringify(createProject(), null, 2) + '\n', { flag: 'wx' }); return; }
   if (args.includes('--export')) { const path = args[0], s = new Session(path, createRenderEngine(path, option('--cache-dir') || undefined)); if (!existsSync(path)) throw new Error('Project does not exist'); const outputPath = await s.engine.exportTimeline(s.project, resolve(required('--export')), { overwrite: args.includes('--overwrite') }); console.log(JSON.stringify({ ok: true, outputPath })); return; }
-  if (!['marker','paste-attributes','edit', 'duplicate', 'detach-audio', 'inspect', '--check', 'import', 'split', 'add-clip', 'ripple-delete', 'delete', 'move', 'trim', 'effects', 'jumpcut', 'caption', 'undo', 'redo', 'export', 'frame', 'contact-sheet'].includes(args[0])) {
+  if (!['animation','speed-ramp','audio-devices','record','marker','paste-attributes','edit', 'duplicate', 'detach-audio', 'inspect', '--check', 'import', 'split', 'add-clip', 'ripple-delete', 'delete', 'move', 'trim', 'effects', 'jumpcut', 'caption', 'undo', 'redo', 'export', 'frame', 'contact-sheet'].includes(args[0])) {
     const path = args[0].endsWith('.json') ? args[0] : resolve('project.splice.json'); const studioSession = new Session(path, createRenderEngine(path, option('--cache-dir') || undefined)); if (!args[0].endsWith('.json')) await studioSession.import(args[0]); await runStudio(studioSession, args.includes('--agent') ? studio => new AgentController(studio).server() : undefined); process.exit(process.exitCode || 0);
   }
   let command = args[0], projectPath = ['caption','marker'].includes(command) ? args[2] : args[1];
@@ -59,7 +62,11 @@ async function main(): Promise<void> {
   const session = new Session(projectPath, createRenderEngine(projectPath, option('--cache-dir') || undefined));
   const origin = option('--origin', 'agent'); if (origin !== 'agent' && origin !== 'human') throw new Error('Invalid origin'); session.defaultOrigin = origin;
   let mutate = false, result: object = {};
-  if(command==='marker'){
+  if(command==='audio-devices')result={devices:await session.engine.audioDevices()};
+  else if(command==='record'){const at=number('--at'),track=option('--track','A1'),seconds=number('--seconds');session.recordingTarget(at,track,option('-o')||undefined);if(seconds<=0||seconds>3600)throw new Error('Use --seconds between 1 and 3600');const raw=await session.engine.recordAudio(required('--device'),seconds);result={outputPath:await session.addRecording(raw,at,track,option('-o')||undefined)};mutate=true;}
+  else if(command==='animation'){const animation={enter:option('--enter','rise'),exit:option('--exit','fade'),inMs:number('--in-ms',320),outMs:number('--out-ms',220)};if(args.includes('--caption'))session.edit({type:'UPDATE_CAPTION',id:required('--caption'),props:{animation}} as Command);else session.edit({type:'UPDATE_CLIP_PROPS',clipId:required('--clip'),props:{animation}} as Command);mutate=true;}
+  else if(command==='speed-ramp'){session.edit({type:'SET_SPEED_RAMP',clipId:required('--clip'),points:JSON.parse(required('--points'))});mutate=true;}
+  else if(command==='marker'){
     const action=args[1];if(action==='list')result={markers:session.project.markers||[]};else if(action==='delete'){session.edit({type:'DELETE_MARKER',id:required('--id')});mutate=true;}else if(action==='add'){let next=1;while((session.project.markers||[]).some(m=>m.id===`marker_${next}`))next++;session.edit({type:'UPSERT_MARKER',marker:{id:option('--id',`marker_${next}`),timeMs:number('--at'),label:option('--label','Marker')}});mutate=true;}else throw new Error('Unknown marker action');
   }
   else if(command==='paste-attributes'){const source=session.project.clips.find(c=>c.id===required('--from'));if(!source)throw new Error('Unknown attribute source');session.edit({type:'PASTE_ATTRIBUTES',source,clipIds:required('--clips').split(','),groups:option('--groups','transform,animation,colour,audio').split(',')});mutate=true;}

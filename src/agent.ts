@@ -10,7 +10,8 @@ import type { Session } from './session.ts';
 import type { Command } from './state.ts';
 import type { Clip, Caption } from './schema.ts';
 export interface ActionArgs {
-  query?:string;format?:CaptionFormat;colour?:Clip['colour'];label?:string;
+  animation?:Clip['animation'];speedRamp?:Clip['speedRamp'];mask?:Clip['mask'];chromaKey?:Clip['chromaKey'];ducking?:Clip['ducking'];
+  device?:string;seconds?:number;query?:string;format?:CaptionFormat;colour?:Clip['colour'];label?:string;
   language?:string; command?:Command; resolution?:number; fps?:number; quality?:'small'|'standard'|'high';
   fit?:Clip['fit']; transform?:Clip['transform']; keyframes?:Clip['keyframes']; audioFadeInMs?:number; audioFadeOutMs?:number; audioDetached?:boolean; x?:number;y?:number;fontSize?:number;maxWidth?:number;
   timeMs?: number; assetId?: string; trackId?: string; timelineStartMs?: number; sourceInMs?: number; sourceOutMs?: number; clipId?: string;
@@ -18,7 +19,7 @@ export interface ActionArgs {
   noiseDb?: number; minDurationMs?: number; id?: string; startMs?: number; endMs?: number; text?: string; style?: Caption['style']; position?: Caption['position'];
   path?: string; outputPath?: string; aspect?: '16:9' | '9:16'; preset?: 'auto' | 'software'; fromMs?: number; toMs?: number; cols?: number; count?: number;
 }
-const names = ['find_captions','export_captions','auto_caption','edit_timeline','seek', 'add_clip', 'split_at', 'ripple_delete', 'trim_clip', 'set_clip_effects', 'detect_silences', 'apply_jump_cuts', 'upsert_caption', 'undo', 'redo', 'save_project', 'export_video', 'grab_frame', 'render_contact_sheet'];
+const names = ['record_voiceover','cancel_recording','find_captions','export_captions','auto_caption','edit_timeline','seek', 'add_clip', 'split_at', 'ripple_delete', 'trim_clip', 'set_clip_effects', 'detect_silences', 'apply_jump_cuts', 'upsert_caption', 'undo', 'redo', 'save_project', 'export_video', 'grab_frame', 'render_contact_sheet'];
 interface Job { id: number; action: string; status: string; result: string }
 export interface AgentHost {
   session: Session;
@@ -38,7 +39,7 @@ export class AgentController {
     if (action.ref !== 'session' || !names.includes(action.action)) return false;
     try {
       const args = this.parse(action.args), target = args.path || this.studio.session.path;
-      if (['export_video','export_captions'].includes(action.action) || (action.action === 'save_project' && existsSync(target))) {
+      if (['record_voiceover','export_video','export_captions'].includes(action.action) || (action.action === 'save_project' && existsSync(target))) {
         this.studio.requestApproval(`${action.action}: ${args.outputPath || target}`, () => { const error = this.perform(action.action, args); if (error) throw new Error(error); }); return false;
       }
       return true;
@@ -55,7 +56,9 @@ export class AgentController {
     const ms = (v: number | undefined, field: string): number => { if (!Number.isSafeInteger(v) || v! < 0) throw new Error(`Invalid ${field}`); return v!; };
     const history = s.history;
     try {
-      if(action==='find_captions'){this.captionQuery=args.query||'';s.status=`Found ${this.captionMatches.length} matching captions`;}
+      if(action==='record_voiceover'){const device=string(args.device,'device'),seconds=args.seconds;if(!seconds||seconds<=0||seconds>3600)throw new Error('Recording needs 1–3600 seconds');const at=args.timeMs??s.playheadMs,track=args.trackId||'A1';s.recordingTarget(at,track,args.outputPath);this.job(action,async()=>{const raw=await s.engine.recordAudio(device,seconds);return s.addRecording(raw,at,track,args.outputPath,'agent');});}
+      else if(action==='cancel_recording'){s.engine.cancelRecording().catch(()=>{});}
+      else if(action==='find_captions'){this.captionQuery=args.query||'';s.status=`Found ${this.captionMatches.length} matching captions`;}
       else if(action==='export_captions'){s.exportCaptions(string(args.outputPath,'outputPath'),args.format||'srt',true);}
       else if(action==='edit_timeline'){if(!args.command)throw new Error('Missing command');s.edit({...args.command,origin:'agent'});}
       else if (action === 'seek') studio.playback.seek(ms(args.timeMs, 'timeMs'));
@@ -63,11 +66,11 @@ export class AgentController {
       else if (action === 'split_at') s.edit({ type: 'SPLIT_AT_PLAYHEAD', timeMs: ms(args.timeMs, 'timeMs'), trackId: args.trackId, origin: 'agent' });
       else if (action === 'ripple_delete') s.edit({ type: 'RIPPLE_DELETE', clipId: string(args.clipId, 'clipId'), origin: 'agent' });
       else if (action === 'trim_clip') { const id = string(args.clipId, 'clipId'); if (args.sourceInMs !== undefined) s.edit({ type: 'TRIM_IN', clipId: id, sourceMs: ms(args.sourceInMs, 'sourceInMs'), origin: 'agent' }); if (args.sourceOutMs !== undefined) s.edit({ type: 'TRIM_OUT', clipId: id, sourceMs: ms(args.sourceOutMs, 'sourceOutMs'), origin: 'agent' }); }
-      else if (action === 'set_clip_effects') { const props: Partial<Clip> = {};if(args.colour)props.colour=args.colour;if(args.label!==undefined)props.label=args.label; if (args.speed !== undefined) props.speed = args.speed; if (args.volume !== undefined) props.volume = args.volume; if (args.normalizeLufs !== undefined) props.normalizeLufs = args.normalizeLufs; if (args.zoom) props.zoom = args.zoom; if (args.overlay) props.overlay = args.overlay; if (args.transitionIn) props.transitionIn = args.transitionIn; if (args.fadeOutMs !== undefined) props.fadeOutMs = args.fadeOutMs; if(args.fit!==undefined)props.fit=args.fit;if(args.transform)props.transform=args.transform;if(args.keyframes)props.keyframes=args.keyframes;if(args.audioFadeInMs!==undefined)props.audioFadeInMs=args.audioFadeInMs;if(args.audioFadeOutMs!==undefined)props.audioFadeOutMs=args.audioFadeOutMs;if(args.audioDetached!==undefined)props.audioDetached=args.audioDetached; s.edit({ type: 'UPDATE_CLIP_PROPS', clipId: string(args.clipId, 'clipId'), props, origin: 'agent' }); }
+      else if (action === 'set_clip_effects') { const props: Partial<Clip> = {};if(args.animation)props.animation=args.animation;if(args.speedRamp)props.speedRamp=args.speedRamp;if(args.mask)props.mask=args.mask;if(args.chromaKey)props.chromaKey=args.chromaKey;if(args.ducking)props.ducking=args.ducking;if(args.colour)props.colour=args.colour;if(args.label!==undefined)props.label=args.label; if (args.speed !== undefined) props.speed = args.speed; if (args.volume !== undefined) props.volume = args.volume; if (args.normalizeLufs !== undefined) props.normalizeLufs = args.normalizeLufs; if (args.zoom) props.zoom = args.zoom; if (args.overlay) props.overlay = args.overlay; if (args.transitionIn) props.transitionIn = args.transitionIn; if (args.fadeOutMs !== undefined) props.fadeOutMs = args.fadeOutMs; if(args.fit!==undefined)props.fit=args.fit;if(args.transform)props.transform=args.transform;if(args.keyframes)props.keyframes=args.keyframes;if(args.audioFadeInMs!==undefined)props.audioFadeInMs=args.audioFadeInMs;if(args.audioFadeOutMs!==undefined)props.audioFadeOutMs=args.audioFadeOutMs;if(args.audioDetached!==undefined)props.audioDetached=args.audioDetached; s.edit({ type: 'UPDATE_CLIP_PROPS', clipId: string(args.clipId, 'clipId'), props, origin: 'agent' }); }
       else if (action === 'upsert_caption') {
         let id = args.id || ''; if (!id) { let n = 1; while (s.project.captions.some(c => c.id === `cap_${n}`)) n++; id = `cap_${n}`; }
-        const caption: Caption = { id, startMs: ms(args.startMs, 'startMs'), endMs: ms(args.endMs, 'endMs'), text: string(args.text, 'text'), style: args.style || 'bold-box', position: args.position || 'bottom',x:args.x,y:args.y,fontSize:args.fontSize,maxWidth:args.maxWidth };
-        if (s.project.captions.some(c => c.id === id)) s.edit({ type: 'UPDATE_CAPTION', id, props: { startMs: caption.startMs, endMs: caption.endMs, text: caption.text, style: caption.style, position: caption.position,x:caption.x,y:caption.y,fontSize:caption.fontSize,maxWidth:caption.maxWidth }, origin: 'agent' }); else s.edit({ type: 'ADD_CAPTION', caption, origin: 'agent' });
+        const caption: Caption = { id, startMs: ms(args.startMs, 'startMs'), endMs: ms(args.endMs, 'endMs'), text: string(args.text, 'text'), style: args.style || 'bold-box', position: args.position || 'bottom',x:args.x,y:args.y,fontSize:args.fontSize,maxWidth:args.maxWidth,animation:args.animation };
+        if (s.project.captions.some(c => c.id === id)) s.edit({ type: 'UPDATE_CAPTION', id, props: { startMs: caption.startMs, endMs: caption.endMs, text: caption.text, style: caption.style, position: caption.position,x:caption.x,y:caption.y,fontSize:caption.fontSize,maxWidth:caption.maxWidth,animation:caption.animation }, origin: 'agent' }); else s.edit({ type: 'ADD_CAPTION', caption, origin: 'agent' });
       } else if (action === 'undo' || action === 'redo') s.edit({ type: action === 'undo' ? 'UNDO' : 'REDO', origin: 'agent' });
       else if(action==='auto_caption'){const clipId=args.clipId||s.selectedClipId;this.job('auto_caption',async()=>`${await s.autoCaption(clipId,args.language||'auto',percent=>{s.status=`Generating captions ${Math.round(percent)}%`;studio.redraw();},'agent')} captions added`);}
       else if (action === 'detect_silences') { const asset = s.project.assets.find(a => a.id === args.assetId); if (!asset || !asset.hasAudio) throw new Error('Unknown asset or no audio'); this.job(action, async () => { s.silences = await s.engine.detectSilences(asset.path, asset.durationMs, args.noiseDb, args.minDurationMs); return JSON.stringify(s.silences); }); }

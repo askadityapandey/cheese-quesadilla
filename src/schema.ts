@@ -1,3 +1,7 @@
+import {sourceTimelineMs} from './timing.ts';
+import type {SpeedPoint} from './timing.ts';
+import {validAnimation} from './animation.ts';
+import type {LayerAnimation} from './animation.ts';
 export interface Asset {
   id: string; path: string; kind: 'video' | 'audio' | 'image'; durationMs: number;
   width?: number; height?: number; fps?: number; hasAudio: boolean;
@@ -9,23 +13,27 @@ export type MotionEasing='linear'|'ease-in'|'ease-out'|'ease-in-out';
 export interface TransformKeyframe extends LayerTransform { timeMs: number; easing?:MotionEasing; easingRange?:number[] }
 export interface ColourAdjustments { brightness:number;contrast:number;saturation:number }
 export interface TimelineMarker {id:string;timeMs:number;label:string}
+export interface LayerMask {kind:'rectangle'|'ellipse';x:number;y:number;width:number;height:number;feather:number;invert:boolean}
+export interface ChromaKey {color:string;tolerance:number;softness:number;spill:number}
+export interface Ducking {trackId:string;amountDb:number;attackMs:number;releaseMs:number;noiseDb:number;minSilenceMs:number}
 export interface Clip {
   id: string; trackId: string; assetId: string; timelineStartMs: number;
   sourceInMs: number; sourceOutMs: number; speed: number; volume: number; normalizeLufs: boolean;
   zoom: { scale: number; targetScale: number; x: number; y: number };
   transitionIn: { type: 'none' | 'fade' | 'dissolve'; durationMs: number };
+  animation?:LayerAnimation;speedRamp?:SpeedPoint[];mask?:LayerMask;chromaKey?:ChromaKey;ducking?:Ducking;
   label?:string; colour?:ColourAdjustments;
   fadeOutMs?: number; fit?: 'contain' | 'cover'; transform?: LayerTransform; keyframes?: TransformKeyframe[]; audioFadeInMs?: number; audioFadeOutMs?: number; audioDetached?: boolean;
   overlay: { x: number; y: number; scale: number };
 }
-export interface Caption { id: string; startMs: number; endMs: number; text: string; style: 'bold-box' | 'minimal' | 'accent-highlight'; position: 'top' | 'center' | 'bottom'; x?: number; y?: number; fontSize?: number; maxWidth?: number }
+export interface Caption { id: string; startMs: number; endMs: number; text: string; style: 'bold-box' | 'minimal' | 'accent-highlight'; position: 'top' | 'center' | 'bottom'; x?: number; y?: number; fontSize?: number; maxWidth?: number;animation?:LayerAnimation }
 export interface Project {
   version: 1; name: string;
   settings: { width: number; height: number; fps: number; aspect: '16:9' | '9:16'; loudnessTargetLufs: number; autoAspect?: boolean };
   assets: Asset[]; tracks: Track[]; clips: Clip[]; captions: Caption[]; markers?:TimelineMarker[];
 }
 export interface Span { startMs: number; endMs: number }
-export const duration = (c: Clip): number => Math.round((c.sourceOutMs - c.sourceInMs) / c.speed);
+export const duration = (c: Clip): number => Math.round(sourceTimelineMs(c,c.sourceOutMs));
 export const endOf = (c: Clip): number => c.timelineStartMs + duration(c);
 export const projectDuration = (p: Project): number => Math.max(0, ...p.clips.map(endOf), ...p.captions.map(c => c.endMs));
 export function createProject(name = 'untitled'): Project {
@@ -88,6 +96,11 @@ export function validateProject(value: unknown): Project {
   for (const t of p.tracks) check(['overlay', 'video', 'audio', 'caption'].includes(t.kind) && typeof t.locked === 'boolean' && typeof t.muted === 'boolean', 'Invalid track');
   for(const m of p.markers||[])check(integer(m.timeMs)&&typeof m.label==='string'&&m.label.trim().length>0&&m.label.length<=120,'Invalid timeline marker');
   for (const c of p.clips) {
+    check(validAnimation(c.animation),'Invalid layer animation');
+    if(c.speedRamp){check(Array.isArray(c.speedRamp)&&c.speedRamp.length>=2&&c.speedRamp.length<=32&&c.speedRamp[0].at===0&&c.speedRamp[c.speedRamp.length-1].at===1&&c.speedRamp.every((k,i)=>bounded(k.at,0,1)&&bounded(k.speed,.25,4)&&(i===0||k.at>c.speedRamp![i-1].at)),'Invalid speed ramp');}
+    if(c.mask){const m=c.mask;check(['rectangle','ellipse'].includes(m.kind)&&bounded(m.x,0,1)&&bounded(m.y,0,1)&&bounded(m.width,.01,1)&&bounded(m.height,.01,1)&&bounded(m.feather,0,.25)&&typeof m.invert==='boolean','Invalid mask');}
+    if(c.chromaKey){const k=c.chromaKey;check(/^#[0-9a-fA-F]{6}$/.test(k.color)&&bounded(k.tolerance,0,.7)&&bounded(k.softness,.001,.5)&&bounded(k.spill,0,1),'Invalid chroma key');}
+    if(c.ducking){const d=c.ducking;check(d.trackId!==c.trackId&&p.tracks.some(t=>t.id===d.trackId&&t.kind!=='caption')&&bounded(d.amountDb,-40,0)&&integer(d.attackMs)&&d.attackMs<=2000&&integer(d.releaseMs)&&d.releaseMs<=5000&&bounded(d.noiseDb,-70,-5)&&integer(d.minSilenceMs,50)&&d.minSilenceMs<=2000,'Invalid audio ducking');}
     check(c.label===undefined||(typeof c.label==='string'&&c.label.length<=120),'Invalid clip label');
     if(c.colour)check(bounded(c.colour.brightness,-1,1)&&bounded(c.colour.contrast,0,3)&&bounded(c.colour.saturation,0,3),'Invalid colour adjustments');
     const a = p.assets.find(a => a.id === c.assetId), t = p.tracks.find(t => t.id === c.trackId);
@@ -104,7 +117,7 @@ export function validateProject(value: unknown): Project {
     if (c.keyframes) check(c.keyframes.every((k,i)=>integer(k.timeMs)&&k.timeMs<=duration(c)&&(i===0||k.timeMs>c.keyframes![i-1].timeMs)), 'Invalid keyframe times');
     check(c.transitionIn && ['none', 'fade', 'dissolve'].includes(c.transitionIn.type) && integer(c.transitionIn.durationMs) && (c.fadeOutMs === undefined || integer(c.fadeOutMs)), 'Invalid fade');
   }
-  for (const c of p.captions) { check((c.x===undefined||bounded(c.x,0,1))&&(c.y===undefined||bounded(c.y,0,1))&&(c.fontSize===undefined||bounded(c.fontSize,8,300))&&(c.maxWidth===undefined||bounded(c.maxWidth,.1,1)), 'Invalid text placement'); check(integer(c.startMs) && integer(c.endMs, 1) && c.endMs > c.startMs && typeof c.text === 'string' && ['bold-box', 'minimal', 'accent-highlight'].includes(c.style) && ['top', 'center', 'bottom'].includes(c.position), 'Invalid caption'); }
+  for (const c of p.captions) { check(validAnimation(c.animation),'Invalid text animation');check((c.x===undefined||bounded(c.x,0,1))&&(c.y===undefined||bounded(c.y,0,1))&&(c.fontSize===undefined||bounded(c.fontSize,8,300))&&(c.maxWidth===undefined||bounded(c.maxWidth,.1,1)), 'Invalid text placement'); check(integer(c.startMs) && integer(c.endMs, 1) && c.endMs > c.startMs && typeof c.text === 'string' && ['bold-box', 'minimal', 'accent-highlight'].includes(c.style) && ['top', 'center', 'bottom'].includes(c.position), 'Invalid caption'); }
   return p;
 }
 export function parseSrt(input: string): Caption[] {

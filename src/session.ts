@@ -1,3 +1,5 @@
+import {settingsDir} from './projects.ts';
+import {copyFileSync} from 'node:fs';
 import {captionDocument,findCaptions} from './captions.ts';
 import type {CaptionFormat} from './captions.ts';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, statSync, realpathSync } from 'node:fs';
@@ -70,12 +72,20 @@ export class Session {
   async autoCaption(clipId=this.selectedClipId,language='auto',onProgress?:(percent:number)=>void,origin:'human'|'agent'=this.defaultOrigin):Promise<number>{
     if(this.project.tracks.find(t=>t.id==='T1')?.locked)throw new Error('Caption track is locked');
     const clip=this.project.clips.find(c=>c.id===clipId);if(!clip)throw new Error('Select a clip for captions');const asset=this.project.assets.find(a=>a.id===clip.assetId)!;if(!asset.hasAudio)throw new Error('This clip has no speech audio');
-    const descriptor=()=>{const c=this.project.clips.find(c=>c.id===clipId),a=this.project.assets.find(a=>a.id===c?.assetId);return c&&a?JSON.stringify([resolve(dirname(this.path),a.path),c.sourceInMs,c.sourceOutMs,c.speed,c.timelineStartMs]):'';};
-    const before=descriptor(),segments=await this.engine.transcribe(asset.path,{sourceInMs:clip.sourceInMs,sourceOutMs:clip.sourceOutMs,speed:clip.speed,language,onProgress});if(before!==descriptor())throw new Error('The clip changed while generating captions; retry');
+    const descriptor=()=>{const c=this.project.clips.find(c=>c.id===clipId),a=this.project.assets.find(a=>a.id===c?.assetId);return c&&a?JSON.stringify([resolve(dirname(this.path),a.path),c.sourceInMs,c.sourceOutMs,c.speed,c.speedRamp,c.timelineStartMs]):'';};
+    const before=descriptor(),ramped=clip.speedRamp?.length?await this.engine.previewAudio?.(this.project,clip.id):'',segments=await this.engine.transcribe(ramped||asset.path,{sourceInMs:ramped?0:clip.sourceInMs,sourceOutMs:ramped?duration(clip):clip.sourceOutMs,speed:ramped?1:clip.speed,language,onProgress});if(before!==descriptor())throw new Error('The clip changed while generating captions; retry');
     if(this.project.tracks.find(t=>t.id==='T1')?.locked)throw new Error('Caption track was locked while generating captions');
     const ids=new Set(this.project.captions.map(c=>c.id)),captions=[];let next=1;
     for(const segment of segments){while(ids.has(`cap_auto_${next}`))next++;const id=`cap_auto_${next++}`;ids.add(id);const startMs=clip.timelineStartMs+Math.max(0,Math.min(duration(clip),segment.startMs)),endMs=clip.timelineStartMs+Math.max(0,Math.min(duration(clip),segment.endMs));if(endMs>startMs)captions.push({...segment,id,startMs,endMs});}
     if(captions.length)this.edit({type:'ADD_CAPTIONS',captions,origin});return captions.length;
+  }
+  recordingTarget(at:number,trackId:string,output?:string):void{if(!Number.isSafeInteger(at)||at<0)throw new Error('Invalid recording start');const track=this.project.tracks.find(t=>t.id===trackId);if(!track||track.kind!=='audio'||track.locked)throw new Error('Choose an unlocked audio track');if(this.project.clips.some(c=>c.trackId===trackId&&c.timelineStartMs+duration(c)>at))throw new Error('Choose an empty audio track after the recording start');if(output&&existsSync(resolve(output)))throw new Error('Choose a new voiceover filename');}
+  async addRecording(raw:string,at:number,trackId:string,output?:string,origin:'human'|'agent'=this.defaultOrigin):Promise<string>{
+    this.recordingTarget(at,trackId,output);
+    const destination=resolve(output||join(settingsDir(),'recordings',`voiceover-${Date.now()}.wav`));if(existsSync(destination))throw new Error('Choose a new voiceover filename');
+    const track=this.project.tracks.find(t=>t.id===trackId);if(!track||track.kind!=='audio'||track.locked)throw new Error('Choose an unlocked audio track');
+    const info=await this.engine.probe(raw);if(!info.hasAudio||info.durationMs<=0)throw new Error('Recording is empty; record for longer');mkdirSync(dirname(destination),{recursive:true});copyFileSync(raw,destination,1);const id=`voice_${Date.now()}`,asset={id,path:relative(dirname(this.path),destination).replace(/\\/g,'/'),kind:info.kind,durationMs:info.durationMs,hasAudio:true};
+    this.edit({type:'BATCH',commands:[{type:'IMPORT_ASSET',asset,autoAdd:false},{type:'ADD_CLIP',assetId:id,trackId,timelineStartMs:at}],origin});return destination;
   }
   searchCaptions(query=''){return findCaptions(this.project,query);}
   exportCaptions(output:string,format:CaptionFormat,overwrite=false):string{
