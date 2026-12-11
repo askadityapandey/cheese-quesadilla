@@ -92,14 +92,30 @@
       "scope": "Entrance / exit presets for text, images and video, composed with existing keyframes",
       "sources": [],
       "requestedBy": "User"
+    },
+    {
+      "id": "adjustable-workspace",
+      "status": "implemented",
+      "priority": 1,
+      "scope": "Mouse-resizable library/preview/inspector/timeline, panel visibility, presets and saved layouts",
+      "sources": [],
+      "requestedBy": "User"
+    },
+    {
+      "id": "export-settings",
+      "status": "implemented",
+      "priority": 1,
+      "scope": "Settings-first export modal, MP4/MOV/MKV/WebM, H.264/HEVC/VP9, FPS, bitrate and audio controls",
+      "sources": [],
+      "requestedBy": "User"
     }
   ],
   "validation": {
-    "nodeTests": 98,
-    "nativeUiTests": 31,
+    "nodeTests": 100,
+    "nativeUiTests": 34,
     "kinoTests": 23,
     "nativeBuild": "scriptc: 100% statically compiled, standalone Windows EXE built",
-    "packageCheck": "Isolated app-data and System32-only PATH; native CLI/MCP/backend, local captions, Unicode, animations, speed-ramp export, masks/key, ducking, microphone device listing (no hardware capture), install/uninstall preserving projects",
+    "packageCheck": "System32-only PATH; native CLI/MCP/backend, local captions and effects, MP4/MOV/MKV/WebM delivery, H.264/HEVC/VP9, silent desktop export, packaged Rune UI, install/uninstall preserving projects",
     "testConcurrency": 2
   }
 }

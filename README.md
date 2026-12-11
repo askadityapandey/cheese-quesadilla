@@ -484,3 +484,30 @@ changes; `CLEAR_EFFECT` removes `animation`, `mask`, `chromaKey`, or `ducking`.
 Custom ramp points start at 0, end at 1, increase in order, and use 0.25–4× rates.
 MCP adds `record_voiceover` (`device`, `seconds`, `timeMs`, `trackId`, `outputPath`)
 and `cancel_recording`. All edits retain the shared undo and agent review model.
+
+
+Drag the dividers beside Preview to resize the Media Library and Inspector,
+and the divider above Timeline to resize the editing area. **Layout** in the
+footer offers panel visibility, Big preview, Big timeline and Editing/reset.
+Sizes and visibility are saved in the app settings `workspace.json`, separately
+from project files and edit history. Extra tracks scroll vertically together.
+
+**Export** opens settings immediately. The Video tab offers MP4/MOV/MKV/WebM,
+compatible H.264/HEVC/VP9 choices, framing, resolution and FPS. Audio controls
+include silent export, AAC/Opus (selected by container), bitrate and sample rate.
+Advanced controls include quality, target video Mbps, custom 1–120 FPS and the
+H.264 GPU/CPU encoder choice. Choose the output file, then export; the filename
+extension must match its container. HEVC/VP9 and explicit video bitrate use CPU
+encoding. The progress indicator covers composition and delivery conversion.
+
+```sh
+splice export film.splice.json -o film.webm --format webm --codec vp9 --fps 25 --audio-kbps 128 --sample-rate 48000 --json
+splice export film.splice.json -o film.mov --format mov --codec hevc --video-mbps 12 --no-audio --json
+```
+
+MCP `export_video` and desktop export requests accept `container`, `codec`,
+`videoBitrateMbps`, `audio`, `audioBitrateKbps` and `sampleRate`. The core
+RenderEngine uses `format` for the container; CLI uses `--format`. All formats
+retain Kino composition, transforms, masks and animated captions. H.264 can be
+remuxed to MOV/MKV; HEVC/VP9 and target video bitrate encode from a high-quality
+8-bit Kino intermediate, so these are SDR delivery choices, not lossless masters.

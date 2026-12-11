@@ -3,6 +3,8 @@ mod bridge;
 mod icons;
 mod layers;
 mod finishing;
+mod workspace;
+mod export_ui;
 #[allow(dead_code)]
 #[path="../../vendor/kino/src/effects.rs"]
 mod effects;
@@ -130,11 +132,14 @@ struct State {
     attribute_groups: Vec<String>,
 
     finishing: finishing::Draft,
+    workspace: workspace::Workspace,
+    workspace_drag: Option<(String,f32)>,
     snap: bool,
     snap_at: Option<f64>,
     drag_mode: String,
     drag_track: String,
     thumb: HashMap<String, Pixels>,
+    delivery:export_ui::Delivery,
     export_aspect: String,
     export_preset: String,
     export_resolution: String,
@@ -195,11 +200,14 @@ impl Default for State {
                 "audio".into(),
             ],
             finishing: finishing::Draft::default(),
+            workspace: workspace::Workspace::default(),
+            workspace_drag:None,
             snap: true,
             snap_at: None,
             drag_mode: String::new(),
             drag_track: String::new(),
             thumb: HashMap::new(),
+            delivery:export_ui::Delivery::default(),
             export_aspect: "16:9".into(),
             export_preset: "auto".into(),
             export_resolution: "project".into(),
@@ -325,6 +333,7 @@ impl State {
 }
 fn setup(s: &mut State, wake: Waker) {
     s.wake = Some(wake.clone());
+    if !s.demo {s.workspace=workspace::load();}
     if s.demo {
         return;
     }
@@ -469,7 +478,7 @@ fn export_estimate(s: &State) -> String {
         .export_resolution
         .parse::<f64>()
         .unwrap_or(num(&settings["width"]).min(num(&settings["height"])));
-    let fps = s.export_fps.parse::<f64>().unwrap_or(num(&settings["fps"]));
+    let fps = s.delivery.custom_fps.text.parse::<f64>().ok().or_else(||s.export_fps.parse::<f64>().ok()).unwrap_or(num(&settings["fps"]));
     let long = (short * 16. / 9. / 2.).round() * 2.;
     let (width, height) = if s.export_aspect == "9:16" {
         (short, long)
@@ -486,34 +495,16 @@ fn export_estimate(s: &State) -> String {
         } else {
             0.04
         };
-    let mb = (rate + 192000.) * num(&s.timeline()["durationMs"]) / 1000. / 8. / 1000000.;
+    let rate=s.delivery.bitrate.text.parse::<f64>().ok().map(|v|v*1000000.).unwrap_or(rate*match s.delivery.codec.as_str(){"hevc"=>0.65,"vp9"=>0.6,_=>1.});
+    let mb = (rate + if s.delivery.audio{s.delivery.audio_rate as f64*1000.}else{0.}) * num(&s.timeline()["durationMs"]) / 1000. / 8. / 1000000.;
     format!(
-        "{width:.0} x {height:.0} / {fps} fps / estimated {:.0}-{:.0} MB (content dependent)",
+        "{width:.0} x {height:.0} / {fps} fps\nEstimated {:.0}-{:.0} MB / content dependent",
         mb * 0.5,
         mb * 1.5
     )
 }
-fn export(_: &mut State, tx: &mut Tx) {
-    tx.save_file(
-        FileDialogOptions {
-            title: "Export video".into(),
-            file_name: Some("splice-export.mp4".into()),
-            filters: vec![("MP4 video".into(), vec!["mp4".into()])],
-            ..Default::default()
-        },
-        |s: &mut State, r, _| match r {
-            Ok(Some(p)) => {
-                s.pending_path = Some(p.to_string_lossy().into());
-                s.export_aspect = s.timeline()["settings"]["aspect"]
-                    .as_str()
-                    .unwrap_or("16:9")
-                    .into();
-                s.modal = "export".into();
-            }
-            Err(e) => s.error = e.to_string(),
-            _ => {}
-        },
-    );
+fn export(s: &mut State, _: &mut Tx) {
+    s.pending_path=None;s.delivery.tab="video".into();s.export_aspect=s.timeline()["settings"]["aspect"].as_str().unwrap_or("16:9").into();s.modal="export".into();
 }
 fn open(_: &mut State, tx: &mut Tx) {
     tx.open_file(
@@ -821,7 +812,7 @@ fn library(s: &State) -> El {
         list = list.child(card);
     }
     col()
-        .w(224.)
+        .w(workspace::sizes(s).0)
         .min_h(0.)
         .padding(10.)
         .gap(8.)
@@ -1519,7 +1510,7 @@ fn inspector(s: &State) -> El {
             }));
     }
     col()
-        .w(252.)
+        .w(workspace::sizes(s).1)
         .min_h(0.)
         .fill(color("#141414"))
         .padding(14.)
@@ -2242,13 +2233,13 @@ fn timeline(s: &State) -> El {
             }));
     }
     col()
-        .h(318.)
+        .h(workspace::sizes(s).2).min_h(workspace::sizes(s).2)
         .padding(14.)
         .gap(10.)
         .fill(color("#101010"))
         .child(tools)
         .child(
-            row().grow(1.).min_h(0.).child(heads).child(
+            row().grow(1.).min_h(0.).scroll(Default::default()).child(heads).child(
                 el().grow(1.)
                     .min_w(0.)
                     .h(28. + arr(&t["tracks"]).len() as f32 * 56.)
@@ -2963,24 +2954,8 @@ fn overlay(s: &State) -> Option<El> {
                 }
                 panel = panel.child(button("cancel", "Close", |s, _| s.modal.clear()));
             }
-            "export" => {
-                panel=panel.gap(8.).padding(16.).w(560.).max_h(580.).scroll(Default::default()).child(label("EXPORT / MP4"))
-                    .child(muted(s.pending_path.clone().unwrap_or_default()))
-                    .child(muted("Framing"))
-                    .child(row().gap(8.).children([("16:9","Landscape"),("9:16","Vertical")].into_iter().map(|(aspect,title)|button(format!("export-{aspect}"),format!("{} {title}",if s.export_aspect==aspect{"[x]"}else{"[ ]"}),move|s,_|s.export_aspect=aspect.into()))))
-                    .child(muted("Resolution"))
-                    .child(row().gap(5.).children(["project","720","1080","2160"].into_iter().map(|value|button(format!("export-resolution-{value}"),format!("{} {}",if s.export_resolution==value{"[x]"}else{"[ ]"},if value=="project"{"Project"}else{value}),move|s,_|s.export_resolution=value.into()).px(8.))))
-                    .child(muted("Frame rate"))
-                    .child(row().gap(5.).children(["project","24","29.97","30","60"].into_iter().map(|value|button(format!("export-fps-{value}"),format!("{} {}",if s.export_fps==value{"*"}else{""},value),move|s,_|s.export_fps=value.into()).px(8.))))
-                    .child(muted("Quality"))
-                    .child(row().gap(5.).children([("small","Smaller file"),("standard","Standard"),("high","High")].into_iter().map(|(value,title)|button(format!("export-quality-{value}"),format!("{} {title}",if s.export_quality==value{"[x]"}else{"[ ]"}),move|s,_|s.export_quality=value.into()).px(8.))))
-                    .child(muted("Encoder"))
-                    .child(row().gap(8.).children([("auto","Fast / GPU"),("software","Compatible / CPU")].into_iter().map(|(preset,title)|button(format!("preset-{preset}"),format!("{} {title}",if s.export_preset==preset{"[x]"}else{"[ ]"}),move|s,_|s.export_preset=preset.into()))))
-                    .child(muted(export_estimate(s))).child(muted("The chosen output file may be replaced."))
-                    .child(row().gap(8.).child(button("cancel","Cancel",|s,_|s.modal.clear())).child(primary("export-confirm","Render video",|s,_|{if let Some(p)=s.pending_path.take(){let mut args=json!({"aspect":s.export_aspect,"preset":s.export_preset,"quality":s.export_quality});
-                                if let Ok(value)=s.export_resolution.parse::<u32>(){args["resolution"]=json!(value);}if let Ok(value)=s.export_fps.parse::<f64>(){args["fps"]=json!(value);}
-                                s.send(json!({"action":"export","path":p,"overwrite":true,"args":args}));}s.modal.clear();})));
-            }
+            "workspace"=>{panel=workspace::panel(s,panel);}
+            "export"=>{panel=export_ui::panel(s,panel);}
             "open" => {
                 panel = panel
                     .child(label("Open project in another window?"))
@@ -3049,20 +3024,13 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
         .fill(color("#0b0b0b"))
         .child(header(s))
         .child(notices(s))
-        .child(
-            row()
-                .grow(1.)
-                .min_h(0.)
-                .child(library(s))
-                .child(viewer(s))
-                .child(inspector(s)),
-        )
-        .child(timeline(s))
+        .child(workspace::body(s))
         .child(
             row()
                 .h(28.)
                 .px(16.)
                 .center_y()
+                .child(button("workspace-settings","Layout",|s,_|s.modal="workspace".into()).h(24.))
                 .child(muted(status))
                 .child(el().grow(1.))
                 .child(if s.data["micActive"]==true||s.data["recording"]==true{button("global-stop-recording","[REC] Stop microphone",|s,_|s.send(json!({"action":"stop_recording"})))}else{button("voiceover","Record voiceover",|s,_|{s.send(json!({"action":"audio_devices"}));s.modal="voiceover".into();}).h(24.)}),
@@ -3665,6 +3633,7 @@ mod tests {
         rt.invalidate();
         rt.frame(0.);
         click(&mut rt, "export-9:16");
+        click(&mut rt, "export-tab-advanced");
         click(&mut rt, "preset-software");
         click(&mut rt, "export-confirm");
         let command = rt.state.sent.last().unwrap();
@@ -3702,6 +3671,17 @@ mod tests {
     #[test]
     fn microphone_needs_explicit_record_and_has_visible_stop(){
         let mut rt=runtime();rt.state.data["audioDevices"]=json!([{"id":"synthetic","name":"Test device"}]);rt.state.modal="voiceover".into();rt.invalidate();rt.frame(0.);click(&mut rt,"device-synthetic");assert!(!rt.state.sent.iter().any(|v|v["action"]=="start_recording"));click(&mut rt,"begin-recording");assert_eq!(rt.state.sent.last().unwrap()["action"],"start_recording");rt.state.data["micActive"]=json!(true);rt.invalidate();rt.frame(0.);click(&mut rt,"global-stop-recording");assert_eq!(rt.state.sent.last().unwrap()["action"],"stop_recording");
+    }
+
+    #[test]
+    fn workspace_dividers_resize_without_timeline_edits_and_presets_reset(){
+        let mut rt=runtime();let initial=rt.state.workspace.library;let (x,y)=rt.find("resize-library").unwrap();rt.pointer_down(x,y);rt.pointer_move(x+60.,y);rt.pointer_up(x+60.,y);rt.frame(1.);assert!((rt.state.workspace.library-initial-60.).abs()<1.);assert!(rt.state.sent.is_empty());
+        let before=rt.state.workspace.timeline;let(x,y)=rt.find("resize-timeline").unwrap();rt.pointer_down(x,y);rt.pointer_move(x,y-80.);rt.pointer_up(x,y-80.);rt.frame(1.);assert!(rt.state.workspace.timeline>before);
+        click(&mut rt,"workspace-settings");click(&mut rt,"workspace-preview");assert!(!rt.state.workspace.show_library&&!rt.state.workspace.show_inspector);click(&mut rt,"workspace-editing");assert!(rt.state.workspace.show_library&&rt.state.workspace.show_inspector);assert_eq!(rt.state.workspace.library,224.);
+    }
+    #[test]
+    fn export_opens_settings_first_and_sends_compatible_video_audio_options(){
+        let mut rt=runtime();click(&mut rt,"export");assert_eq!(rt.state.modal,"export");assert!(rt.state.pending_path.is_none());click(&mut rt,"export-format-webm");assert_eq!(rt.state.delivery.codec,"vp9");assert!(rt.find("export-codec-hevc").is_none());click(&mut rt,"export-fps-25");click(&mut rt,"export-tab-audio");assert!(rt.find("sample-rate-44100").is_none());click(&mut rt,"audio-rate-128");click(&mut rt,"export-audio");rt.state.pending_path=Some("out.webm".into());click(&mut rt,"export-confirm");let a=&rt.state.sent.last().unwrap()["args"];assert_eq!(a["container"],"webm");assert_eq!(a["codec"],"vp9");assert_eq!(a["fps"],25.);assert_eq!(a["audio"],false);assert_eq!(a["audioBitrateKbps"],128);
     }
 
 }

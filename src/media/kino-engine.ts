@@ -12,6 +12,7 @@ import type { Project } from '../schema.ts';
 import type { ExportOptions } from './renderer.ts';
 import {exportProject, exportCrf} from './renderer.ts';
 import {TaskToken} from './tasks.ts';
+import {deliveryOptions,needsDelivery,deliverVideo} from './delivery.ts';
 export class KinoRenderEngine extends FfmpegRenderEngine {
   name = 'kino'; compositedPreview = true;
   preview = new KinoRpc(); renderer = new KinoRpc(); software = new KinoRpc('libx264');
@@ -68,7 +69,7 @@ export class KinoRenderEngine extends FfmpegRenderEngine {
   async previewAudio(project:Project,clipId:string):Promise<string>{const c=project.clips.find(c=>c.id===clipId);if(!c?.speedRamp?.length&&!c?.ducking)return '';if(this.audioProject!==project||!this.audioPreparation){this.audioProject=project;if(this.audioToken.cancelled)this.audioToken=new TaskToken();this.audioPreparation=this.prepareAudio(project,this.audioToken).catch(error=>{this.audioPreparation=null;throw error;});}return (await this.audioPreparation).get(clipId)||'';}
   async exportTimeline(project: Project, output: string, options: ExportOptions = {}): Promise<string> {
     if(this.exporting)throw new Error('An export is already running');
-    project=this.materialize(exportProject(project,options));const cacheDir=this.cacheDir;
+    const delivery=deliveryOptions(options,output),converting=needsDelivery(delivery);project=this.materialize(exportProject(project,{...options,...delivery}));const cacheDir=this.cacheDir;
     output=resolve(output);if(existsSync(output)&&!options.overwrite)throw new Error('Output exists; explicit overwrite required');
     if(projectDuration(project)<=0)throw new Error('Timeline is empty');
     const target=existsSync(output)?realpathSync(output):output;
@@ -76,9 +77,9 @@ export class KinoRenderEngine extends FfmpegRenderEngine {
     mkdirSync(cacheDir,{recursive:true});const work=mkdtempSync(join(cacheDir,'export-')),rendered=join(work,'verified.mp4'),token=new TaskToken();this.exportToken=token;this.exportStop=null;this.exporting=true;
     try{
       const audio=await this.prepareAudio(project,token);token.check();const timeline=kinoTimeline(project,this.projectPath,audio);
-      mkdirSync(dirname(output),{recursive:true});const start=performance.now(),rpc=options.preset==='software'?this.software:this.renderer;
-      const report=await rpc.call('render.start',{timeline,outputPath:rendered,cacheDir:join(cacheDir,'kino'),crf:exportCrf(options)},fraction=>{const elapsed=(performance.now()-start)/1000;options.onProgress?.({percent:fraction*100,speed:elapsed?projectDuration(project)/1000*fraction/elapsed:0,etaSeconds:fraction?elapsed*(1-fraction)/fraction:0});});
-      token.check();copyFileSync(rendered,output,options.overwrite?0:1);
+      mkdirSync(dirname(output),{recursive:true});const start=performance.now(),rpc=options.preset==='software'||delivery.codec!=='h264'||delivery.videoBitrateMbps!==undefined?this.software:this.renderer;
+      const report=await rpc.call('render.start',{timeline,outputPath:rendered,cacheDir:join(cacheDir,'kino'),crf:converting&&(delivery.codec!=='h264'||delivery.videoBitrateMbps!==undefined)?12:exportCrf(options)},fraction=>{const elapsed=(performance.now()-start)/1000;options.onProgress?.({percent:fraction*(converting?80:100),speed:elapsed?projectDuration(project)/1000*fraction/elapsed:0,etaSeconds:fraction?elapsed*(1-fraction)/fraction:0});});
+      const delivered=await deliverVideo(rendered,work,delivery,projectDuration(project),percent=>options.onProgress?.({percent:80+percent*.2,speed:0,etaSeconds:0}),token);token.check();copyFileSync(delivered,output,options.overwrite?0:1);
       this.lastExport={...report,outputPath:output};options.onProgress?.({percent:100,speed:projectDuration(project)/Math.max(1,performance.now()-start),etaSeconds:0});return output;
     }finally{if(this.exportStop)await this.exportStop;this.exporting=false;this.exportToken=null;rmSync(work,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
   }

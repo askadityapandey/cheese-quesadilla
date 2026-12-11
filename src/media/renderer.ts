@@ -3,9 +3,12 @@ import { join, resolve } from 'node:path';
 import { execute } from './process.ts';
 import { duration, endOf, projectDuration, validateProject } from '../schema.ts';
 import type { Project } from '../schema.ts';
+import {deliveryOptions,deliverVideo} from './delivery.ts';
+import type {DeliveryOptions} from './delivery.ts';
 export interface ExportProgress { percent: number; speed: number; etaSeconds: number }
-export interface ExportOptions { aspect?: '16:9' | '9:16'; preset?: 'auto' | 'software'; overwrite?: boolean; onProgress?: (progress: ExportProgress) => void; resolution?: number; fps?: number; quality?: 'small'|'standard'|'high' }
+export interface ExportOptions extends DeliveryOptions { aspect?: '16:9' | '9:16'; preset?: 'auto' | 'software'; overwrite?: boolean; onProgress?: (progress: ExportProgress) => void; resolution?: number; fps?: number; quality?: 'small'|'standard'|'high' }
 export function exportProject(project:Project, options:ExportOptions):Project {
+  deliveryOptions(options);
   const settings={...project.settings};
   if(options.aspect){if(!['16:9','9:16'].includes(options.aspect))throw new Error('Invalid export aspect');if(options.aspect!==settings.aspect){const w=settings.width;settings.width=settings.height;settings.height=w;}settings.aspect=options.aspect;}
   if(options.resolution!==undefined){if(![360,480,720,1080,1440,2160].includes(options.resolution))throw new Error('Invalid export resolution');const short=options.resolution,long=Math.round(short*16/9/2)*2;settings.width=settings.aspect==='9:16'?short:long;settings.height=settings.aspect==='9:16'?long:short;}
@@ -76,6 +79,7 @@ export async function detectEncoder(): Promise<string> {
   encoder = 'libx264'; return encoder;
 }
 export async function exportTimeline(p: Project, output: string, cacheDir: string, options: ExportOptions = {}): Promise<string> {
+  options={...options,...deliveryOptions(options,output)};
   if (existsSync(output) && !options.overwrite) throw new Error('Output exists; explicit overwrite required');
   mkdirSync(cacheDir, { recursive: true }); const work = mkdtempSync(join(cacheDir, 'render-'));
   try {
@@ -85,7 +89,7 @@ export async function exportTimeline(p: Project, output: string, cacheDir: strin
     const temp = join(work, 'output.mp4'), chosen = options.preset === 'software' ? 'libx264' : await detectEncoder();
     const render = async (codec: string) => { const codecArgs = codec === 'libx264' ? ['-c:v', codec, '-preset', 'veryfast', '-crf', String(exportCrf(options))] : ['-c:v', codec]; await execute('ffmpeg', [...plan.args, ...codecArgs, '-c:a', 'aac', '-movflags', '+faststart', '-progress', 'pipe:1', temp], progress); };
     try { await render(chosen); } catch (error) { if (chosen === 'libx264') throw error; await render('libx264'); }
-    copyFileSync(temp, output, options.overwrite ? 0 : 1); options.onProgress?.({ percent: 100, speed, etaSeconds: 0 }); return resolve(output);
+    const delivered=await deliverVideo(temp,work,deliveryOptions(options,output),plan.durationMs,percent=>options.onProgress?.({percent,speed:0,etaSeconds:0}));copyFileSync(delivered, output, options.overwrite ? 0 : 1); options.onProgress?.({ percent: 100, speed, etaSeconds: 0 }); return resolve(output);
   } finally { rmSync(work, { recursive: true, force: true }); }
 }
 export async function renderVision(p: Project, output: string, cacheDir: string, fromMs: number, toMs: number, cols = 1, count = 1): Promise<string> {
